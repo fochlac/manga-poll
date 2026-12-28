@@ -37,16 +37,17 @@ const addSource = (source) => {
 function testBookmark () {
     controller.tabs.query(
         { active: true, windowId: controller.windows.WINDOW_ID_CURRENT },
-        (tabs) => {
-            if (tabs[0].url.includes('http://') || tabs[0].url.includes('https://')) {
+        ([tab]) => {
+            // url is undefined on pages we have no access to (e.g. chrome:// pages)
+            if (tab?.url && /^https?:\/\//.test(tab.url)) {
                 if (controller.scripting) {
                     controller.scripting.executeScript({
-                        target: { tabId: tabs[0].id },
+                        target: { tabId: tab.id },
                         files: ['./test-bookmark.js']
                     })
                 }
                 else if (controller.tabs?.executeScript) {
-                    controller.tabs.executeScript(tabs[0].id, {
+                    controller.tabs.executeScript(tab.id, {
                         file: './test-bookmark.js'
                     })
                 }
