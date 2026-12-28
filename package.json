@@ -9,7 +9,11 @@
     "watch": "webpack -w",
     "package": "npm i && npm run build:package && node ./zip-files.js",
     "test:package": "cd ./dist/extension_firefox_source && npm i && npm run package && cd ../.. &&  node ./compare-source.js",
-    "format": "prettier-eslint 'src/**/*.js'"
+    "format": "prettier-eslint 'src/**/*.js'",
+    "major": "node build/release.js major",
+    "minor": "node build/release.js minor",
+    "patch": "node build/release.js patch",
+    "publish:chrome": "node build/publish.mjs"
   },
   "jest": {
     "roots": [
@@ -48,6 +52,7 @@
     "babel-loader": "^8.1.0",
     "babel-plugin-jsx-pragmatic": "^1.0.2",
     "babel-plugin-styled-components": "^1.13.3",
+    "chrome-webstore-upload": "^4.0.4",
     "colors": "^1.4.0",
     "copy-webpack-plugin": "^9.0.1",
     "core-js": "^3.6.5",
