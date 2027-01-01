@@ -5,3 +5,4 @@ db
 images
 dist
 server/puppeteer
+e2e/.tmp

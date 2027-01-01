@@ -24,6 +24,34 @@ jobs:
           paths:
             - .
 
+  # Not required by the release, so a failure doesn't block it
+  e2e:
+    docker:
+      - image: cimg/node:24.11.1
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - npm-e2e-{{ checksum "package-lock.json" }}-{{ checksum "server/package-lock.json" }}
+      - run: npm ci
+      - run:
+          name: Install server dependencies
+          command: npm ci
+          working_directory: server
+      - run: npx playwright install --with-deps chromium
+      - save_cache:
+          key: npm-e2e-{{ checksum "package-lock.json" }}-{{ checksum "server/package-lock.json" }}
+          paths:
+            - ~/.npm
+            - ~/.cache/ms-playwright
+      - run:
+          name: E2E tests
+          command: npm run test:e2e
+          environment:
+            E2E_WORKERS: 2
+      - store_artifacts:
+          path: e2e/.tmp/results
+
   # Needs the project environment variables clientId, clientSecret and refreshToken
   release:
     docker:
@@ -40,6 +68,7 @@ workflows:
           filters:
             tags:
               only: /release.*/
+      - e2e
       - release:
           requires:
             - build
