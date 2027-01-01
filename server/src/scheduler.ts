@@ -4,7 +4,7 @@ import { sendTopicMessage } from './subscriptions-controller'
 import { getSources, updateSource } from './source-storage'
 import { logWarning, resetStatsCache } from './stats'
 import { getHost } from './utils/parse'
-import { getLinkSources, markLinksWithSourceChanged } from './link-controller'
+import { getLinkSources, markLinksWithSourceChanged } from './link-storage'
 import { storeImage } from './utils/images'
 
 interface WorkerResult {
@@ -142,7 +142,9 @@ const fetchAllUrls = async (isNew?: boolean) => {
         const monitoredSourceIds = getLinkSources()
 
         const monitoredSources = monitoredSourceIds.reduce((sources, id) => {
-            sources[id] = allSources[id]
+            if (allSources[id]) {
+                sources[id] = allSources[id]
+            }
             return sources
         }, {})
 
@@ -157,14 +159,17 @@ const fetchAllUrls = async (isNew?: boolean) => {
 
 let timer
 
+// an unhandled rejection would stop the server
+const logError = (e) => console.log('Error fetching chapters:', e?.message || e)
+
 export function init () {
     clearInterval(timer)
     timer = setInterval(() => {
         if (isRunning < Date.now()) {
-            fetchAllUrls()
+            fetchAllUrls().catch(logError)
         }
     }, 60000 * 10)
-    fetchAllUrls(true)
+    fetchAllUrls(true).catch(logError)
 }
 
 export const fetchAll = (isNew) => fetchAllUrls(isNew)

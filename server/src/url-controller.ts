@@ -26,6 +26,10 @@ export function urlController (app) {
                 }
                 return map
             }, {})
+            // an empty filter would return the chapters of all sources
+            if (!Object.keys(filters.sources).length) {
+                return res.status(200).json({ valid: true, payload: [] })
+            }
         }
         if (!isNaN(Number(req?.body?.date)) && Number(req.body.date) > 0) {
             filters.date = Number(req.body.date)

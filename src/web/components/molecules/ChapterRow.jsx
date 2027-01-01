@@ -8,6 +8,8 @@ import { FlexRow } from '../atoms/Layout'
 import { Link } from '../atoms/Link'
 import { useState } from 'preact/hooks'
 import { fadeShrinkAnimation, rotation } from '../atoms/animations'
+import { useLock } from '../../hooks/use-lock'
+import { LockInfo } from './LockInfo'
 
 const StyledRow = styled(FlexRow)`
     padding: 2px 4px;
@@ -67,12 +69,13 @@ export function ChapterRow ({ chapter, showTitle, isNew, chapters, onExpand }) {
         await dispatch('hideChapter', chapter.id).catch(() => setHide(false))
     }
 
+    const locked = useLock(chapter)
     const newChap = chapter.isNew || isNew
 
     return (
         <StyledRow as="li" key={chapter.id} hide={hide && (typeof chapters !== 'number' || chapters <= 1)}>
             <FlexRow style={{ width: '100%', marginRight: 4 }}>
-                <Link onClick={hideChapter} newTab href={chapter.url}>
+                <Link onClick={locked ? undefined : hideChapter} newTab href={chapter.url}>
                     {showTitle ? `${chapter.title} - ` : ''}
                     <wbr />
                     {`Ch. ${chapter.chapter}`}
@@ -85,6 +88,7 @@ export function ChapterRow ({ chapter, showTitle, isNew, chapters, onExpand }) {
                     </ActionBadge>
                 )}
                 <wbr />
+                <LockInfo chapter={chapter} />
                 <Time>{formatTime(chapter.created)}</Time>
             </FlexRow>
             {(newChap && !hide) && (

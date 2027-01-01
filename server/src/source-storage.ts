@@ -1,7 +1,6 @@
 import { customAlphabet, urlAlphabet } from 'nanoid'
-import { resolve } from 'path'
-import { deleteSourceFromLinks, markLinksWithSourceChanged } from './link-controller'
-import { createWrite, readFile } from './utils/db'
+import { deleteSourcesFromLinks, markLinksWithSourceChanged } from './link-storage'
+import { createWrite, getDbPath, readFile } from './utils/db'
 import { normalizeAsuraMangaId, normalizeAsuraUrl } from './utils/parse'
 
 declare global {
@@ -18,7 +17,7 @@ declare global {
 }
 
 const nanoid = customAlphabet(urlAlphabet, 10)
-const sourcesPath = resolve(__dirname, '../db/sources.json')
+const sourcesPath = getDbPath('sources.json')
 const writeSources = createWrite(sourcesPath)
 
 const sources: Record<string, Source> = readFile<Source>(
@@ -46,7 +45,7 @@ const sources: Record<string, Source> = readFile<Source>(
         setTimeout(() => {
             if (deletionList.length) {
                 console.log(`Removed ${deletionList.length} sources with reaperscans.com URLs.`)
-                deleteSourceFromLinks(deletionList)
+                deleteSourcesFromLinks(deletionList)
             }
         }, 1000)
 

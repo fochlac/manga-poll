@@ -2,8 +2,7 @@ import { useEffect } from 'preact/hooks'
 import { getHost } from '../../common/utils'
 import { db } from '../storage'
 import { useSafeState } from '../../web/hooks/use-safe-state'
-import { API } from '../../common/api'
-import { API_ADDRESS } from '../constants'
+import { useDispatch } from '../../web/utils/atom'
 import { ActionLink } from '../../web/components/atoms/ActionLink'
 import styled from 'styled-components'
 import { FlexRow } from '../../web/components/atoms/Layout'
@@ -27,12 +26,6 @@ const Text = styled.span`
 `
 
 const controller = chrome || browser
-const { Source } = API(API_ADDRESS, db)
-
-const addSource = (source) => {
-    return Source.insert(source)
-        .then((source) => source && db.sources.add(source))
-}
 
 function testBookmark () {
     controller.tabs.query(
@@ -57,22 +50,27 @@ function testBookmark () {
 }
 
 export function BookmarkBanner () {
+    const dispatch = useDispatch()
     const [source, setSource] = useSafeState(null)
     const [isAdding, setIsAdding] = useSafeState(false)
+    const [error, setError] = useSafeState(false)
     useEffect(() => {
-        controller.runtime.onMessage.addListener(async (request) => {
-            if (request.id && request.title && request.url) {
-                const sources = await db.sources.read()
+        const showUntracked = async (request) => {
+            const sources = await db.sources.read()
 
-                if (!sources.some((source) => getHost(source.url) === getHost(request.url) && String(source.mangaId) === String(request.id))) {
-                    setSource({
-                        type: request.type,
-                        mangaId: request.id,
-                        title: request.title,
-                        url: request.url
-                    })
-                    return
-                }
+            if (!sources.some((source) => getHost(source.url) === getHost(request.url) && String(source.mangaId) === String(request.id))) {
+                setSource({
+                    type: request.type,
+                    mangaId: request.id,
+                    title: request.title,
+                    url: request.url
+                })
+            }
+        }
+        // must not return a promise, this would answer messages which are meant for the service worker
+        controller.runtime.onMessage.addListener((request) => {
+            if (request.id && request.title && request.url) {
+                showUntracked(request)
             }
         })
         testBookmark()
@@ -82,9 +80,13 @@ export function BookmarkBanner () {
 
     const onFollow = async () => {
         setIsAdding(true)
+        setError(false)
         try {
-            await addSource(source)
+            await dispatch('followSource', source)
             setSource(null)
+        }
+        catch (e) {
+            setError(true)
         }
         finally {
             setIsAdding(false)
@@ -93,10 +95,10 @@ export function BookmarkBanner () {
 
     return (
         <Banner>
-            <Text>Do you want to start tracking "{source.title}"?</Text>
+            <Text>{error ? 'Unable to track' : 'Do you want to start tracking'} "{source.title}"{error ? '.' : '?'}</Text>
             <FlexRow as="span">
                 {isAdding && (<LoaderAnimated size={16} />)}
-                <ActionLink style={{ fontWeight: 600, marginLeft: 8 }} disabled={isAdding} onClick={onFollow}>Follow</ActionLink>
+                <ActionLink style={{ fontWeight: 600, marginLeft: 8 }} disabled={isAdding} onClick={onFollow}>{error ? 'Retry' : 'Follow'}</ActionLink>
             </FlexRow>
         </Banner>
     )

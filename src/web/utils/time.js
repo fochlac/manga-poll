@@ -15,3 +15,10 @@ export function formatTime (timestamp) {
     return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}`
 }
 
+// rounded up, so that the last minute isn't shown as 0m
+export function formatDuration (duration) {
+    const minutes = Math.ceil(duration / minInMs)
+    const hours = Math.floor(minutes / 60)
+
+    return hours ? `${hours}h ${pad(minutes % 60)}m` : `${minutes}m`
+}

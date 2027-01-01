@@ -19,18 +19,20 @@ export function LinkDetector () {
     const isLoading = useSelector((store) => store.isLoading)
     const [hidden, setHidden] = useState(false)
     const [error, setError] = useState(false)
-    const extLinkKey = sessionStorage.getItem('MangaScoutLinkKey')
+    const externalKey = useSelector((store) => store.externalKey)
+    const key = externalKey || sessionStorage.getItem('MangaScoutLinkKey')
 
-    if (isLoading || link?.key || !extLinkKey || hidden || error) return null
+    // the extension reports "unlinked", if it isn't connected to an account
+    if (isLoading || link?.key || !/^\d{15}$/.test(key) || hidden || error) return null
 
     return (
         <Bar>
             <FlexRow>
-                Manga-Scout extension detected.
+                {externalKey ? 'Link-Number detected.' : 'Manga-Scout extension detected.'}
                 <ActionLink
                     style={{ textDecoration: 'underline' }}
                     light
-                    onMouseDown={() => dispatch('connectToLink', extLinkKey).catch(() => setError(true))}
+                    onMouseDown={() => dispatch('connectToLink', key).catch(() => setError(true))}
                 >
                     Click to connect
                 </ActionLink>

@@ -1,6 +1,8 @@
 import styled from 'styled-components'
+import { isLocked } from '../../../common/utils'
 import { URL_LIST, BOOKMARKS } from '../../constants/routes'
 import { useDispatch, useSelector } from '../../utils/atom'
+import { useLock } from '../../hooks/use-lock'
 import { Badge } from '../atoms/Badge'
 
 const Bar = styled.nav`
@@ -43,10 +45,15 @@ const NavigationTab = ({ children, link, count, small }) => {
 
 export function TabBar ({ small }) {
     const { urls } = useSelector((store) => ({ urls: store.urls }))
+    const newUrls = urls?.newUrls || []
+    const newCount = newUrls.filter((url) => !isLocked(url)).length
+    // updates the count until all chapters are available
+    useLock(newUrls.find(isLocked))
+
     return (
         <Bar small={small}>
             <NavigationTab small={small} link={URL_LIST} count={2}>
-                <Badge small={small} value={urls?.newUrls.length > 0 ? urls.newUrls.length : null}>Feed</Badge>
+                <Badge small={small} value={newCount > 0 ? newCount : null}>Feed</Badge>
             </NavigationTab>
             <NavigationTab small={small} link={BOOKMARKS} count={2}>Stories</NavigationTab>
         </Bar>

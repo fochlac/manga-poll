@@ -1,9 +1,8 @@
 /* eslint-disable max-lines */
-import { resolve } from 'path'
 import { getSources, registerSourceChangeCallback } from './source-storage'
 import { getSortedUrlKeysForSource, getUrls } from './url-storage'
 import { adminUrl } from './utils/authentication'
-import { createWrite, readFile } from './utils/db'
+import { createWrite, getDbPath, readFile } from './utils/db'
 import { getUrlKey } from './utils/keys'
 import { getHost } from './utils/parse'
 import { debounce } from './utils/timing'
@@ -52,9 +51,9 @@ declare global {
     }
 }
 
-const warningsPath = resolve(__dirname, '../db/warnings.json')
-const blacklistWarningsPath = resolve(__dirname, '../db/warnings-blacklist.json')
-const ipStatsPath = resolve(__dirname, '../db/ip-history.json')
+const warningsPath = getDbPath('warnings.json')
+const blacklistWarningsPath = getDbPath('warnings-blacklist.json')
+const ipStatsPath = getDbPath('ip-history.json')
 const writeWarnings = createWrite(warningsPath)
 const writeWarningsBlacklist = createWrite(blacklistWarningsPath)
 const writeIpHistory = createWrite(ipStatsPath)

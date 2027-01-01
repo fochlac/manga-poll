@@ -1,14 +1,17 @@
 import makeAtom from 'tiny-atom'
 import { API } from '../../common/api'
 import { createSchedule } from '../../common/schedule'
-import { getLinkHelpers } from '../../common/settings'
-import { hideChapter } from '../../common/urls'
+import { getLinkQuery } from '../../common/settings'
+import { createSync } from '../../common/sync'
 import { getMessagingToken } from '../utils/sw'
 import { routeList, URL_LIST, routes, IMPRESSUM } from '../constants/routes'
 
 export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
     const api = API(baseUrl, db)
-    const Links = getLinkHelpers(db, api)
+    const sync = createSync(db, api)
+    // failed changes stay queued and are sent with the next refresh
+    const pushChanges = () => sync.sync().catch(console.error)
+    const createSourceMap = (sources) => Object.fromEntries(sources.map((source) => [source.id, source]))
 
     const getCurrentLocation = () => {
         const match = routeList.find(([url]) => String(location.pathname).toLowerCase() === url)
@@ -19,39 +22,29 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
     }
     const overlay = location.search.includes('impressum') ? IMPRESSUM : null
     const initialKey = getCurrentLocation()
+    const externalKey = getLinkQuery()
     history.replaceState(null, '', routes[initialKey])
 
+    let loadingMore = null
     const atom = makeAtom(
         {
             isLoading: true,
+            externalKey,
             route: { key: initialKey, params: null, overlay }
         },
         {
-            async init ({ dispatch }) {
-                await dispatch('initStore')
+            async initStore ({ set }) {
+                await db.urls.setMaxOld()
+                const [hide, sources, urls, settings, link, maxOld] = await Promise.all([
+                    db.urls.getHide(),
+                    db.sources.read(),
+                    db.urls.read(),
+                    db.settings.local.read(),
+                    db.link.read(),
+                    db.urls.getMaxOld()
+                ])
 
-                try {
-                    await Links.fetchLinkUpdate()
-                }
-                catch (e) {}
-            },
-            async initStore ({swap, get}) {
-                const hide = await db.urls.getHide()
-                const sourceList = await db.sources.read()
-                const urls = await db.urls.read()
-                const settings = await db.settings.local.read()
-                const link = await db.link.read()
-
-                swap({
-                    isLoading: false,
-                    maxOld: 150,
-                    hide,
-                    sources: sourceList.reduce((map, source) => ({ ...map, [source.id]: source }), {}),
-                    urls,
-                    link,
-                    settings,
-                    route: get().route
-                })
+                set({ isLoading: false, maxOld, hide, sources: createSourceMap(sources), urls, link, settings })
             },
             navigate ({ set }, key, params, query) {
                 routes[key] && history.pushState(null, '', routes[key])
@@ -67,27 +60,13 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
             triggerFetch () {
                 interval.triggerInstantly()
             },
-            async connectToLink ({dispatch}, linkId) {
-                const linkResult = await api.Link.read(linkId)
-                if (linkResult?.valid) {
-                    await db.link.set(linkResult.payload)
-                    await db.link.setLocal(linkResult.payload)
-                    await dispatch('initStore')
-                }
-                else {
-                    throw new Error('Invalid link-id.')
-                }
+            async connectToLink (_atom, key) {
+                await pushChanges()
+                await sync.connect(key)
+                interval.triggerInstantly()
             },
-            async createNewLink (_atom) {
-                const link = await db.link.read()
-                if (!link) {
-                    const linkData = await db.link.local()
-                    const newLinkResult = await api.Link.insert(linkData)
-                    if (newLinkResult?.valid) {
-                        const link = newLinkResult.payload
-                        await db.link.set(link)
-                    }
-                }
+            async createNewLink () {
+                await sync.create()
             },
             async fetchHosts ({set}) {
                 const hosts = await api.Hosts.read()
@@ -96,36 +75,26 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
                 })
             },
             async unlinkAccount () {
-                await db.link.set(null)
+                await pushChanges()
+                await db.link.remove()
             },
             async reset () {
-                await db.link.set(null)
-                await db.urls.import([])
-                await db.sources.import([])
-                await db.settings.local.set({})
-                await db.settings.uid.set()
+                await pushChanges()
+                await db.reset()
             },
             async resetAndDeleteAccount () {
                 const link = await db.link.read()
-                if (link) {
-                    await api.Link.delete(link.key)
+                if (link?.key) {
+                    const { valid, reason } = await api.Link.delete(link.key)
+                    if (!valid && reason !== 'deleted') {
+                        throw new Error('Unable to delete the account.')
+                    }
                 }
-                await db.link.set(null)
-                await db.urls.import([])
-                await db.sources.import([])
-                await db.settings.local.set({})
-                await db.settings.uid.write()
+                await db.reset()
             },
             async fetchSourceChapters (_atom, sourceId) {
-                const sourceUrls = await api.Urls.read(
-                    [sourceId], undefined, undefined, 10000
-                )
-                const { newUrls, oldUrls } = await db.urls.read()
-                const merged = [...newUrls, ...oldUrls, ...sourceUrls].reduce((map, url) => {
-                    map[url.id] = url
-                    return map
-                }, {})
-                return db.urls.import(Object.values(merged))
+                const urls = await api.Urls.read([sourceId], undefined, undefined, 10000)
+                await db.urls.import(urls, { requestedIds: [sourceId] })
             },
             async setTheme (_atom, dark) {
                 const settings = await db.settings.local.read()
@@ -158,21 +127,32 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
                     messagingToken
                 )
             },
-            async deleteSource ({ set }, id) {
+            async followSource (_atom, source) {
+                await sync.follow(source)
+            },
+            async deleteSource (_atom, id) {
                 await db.sources.delete(id)
+                pushChanges()
             },
             async hideChapter (_atom, id) {
-                await hideChapter(db, id)
+                await db.urls.hide(id)
+                pushChanges()
             },
-            async hideAll (_atom) {
-                const { newUrls, oldUrls } = await db.urls.read()
-                const lastCreated = (newUrls[0]?.created ?? 0) > (oldUrls[0]?.created ?? 0) ? (newUrls[0]?.created ?? 0) : (oldUrls[0]?.created ?? 0)
-                await db.urls.hideAll(lastCreated + 1)
+            async hideAll () {
+                await db.urls.hideAll()
+                pushChanges()
             },
-            async incrementMaxOld ({ set }) {
-                const maxOld = await db.urls.getMaxOld()
-                db.urls.setMaxOld(maxOld + 100)
-                set({ maxOld: maxOld + 100 })
+            incrementMaxOld () {
+                // called for every scroll event at the end of the list
+                if (!loadingMore) {
+                    loadingMore = db.urls.getMaxOld()
+                        .then((maxOld) => db.urls.setMaxOld(maxOld + 100))
+                        .then(() => sync.refresh())
+                        .finally(() => {
+                            loadingMore = null
+                        })
+                }
+                return loadingMore
             }
         }
     )
@@ -197,31 +177,16 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
         addEventListener(event, handleLocationUpdate)
     }
 
-    atom.observe((atom) => {
-        console.log('changed', atom.get())
-    })
+    const initialized = atom.dispatch('initStore')
 
-    atom.dispatch('init')
-
+    let prune = true
     const interval = createSchedule({
         callback: async () => {
-            await Links.fetchLinkUpdate()
-
-            const maxOld = await db.urls.getMaxOld()
-            const hide = await db.urls.getHide()
-            const sources = await db.sources.read()
-            const freshUrls = await api.Urls.read(
-                sources.map((source) => source.id),
-                maxOld,
-                hide,
-                2
-            )
-            const { newUrls, oldUrls } = await db.urls.read()
-            const merged = [...newUrls, ...oldUrls, ...freshUrls].reduce((map, url) => {
-                map[url.id] = url
-                return map
-            }, {})
-            return db.urls.import(Object.values(merged))
+            await initialized
+            // only the first refresh drops old chapters, later they might be visible in the detail view
+            const options = { prune }
+            prune = false
+            await sync.refresh(options).catch(console.error)
         },
         interval: 60 * 1000,
         isActive: true,
@@ -235,36 +200,31 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
         }
     })
 
-    db.onChange(async (changes) => {
-        await Links.pushLinkUpdate(changes)
-        if (['hide', 'hiddenRegistry'].some(Object.prototype.hasOwnProperty.bind(changes))) {
-            navigator.serviceWorker.controller.postMessage('CLEAR_MESSAGES')
+    db.onChange(async (keys) => {
+        const hasChanged = (...names) => names.some((name) => keys.includes(name))
+
+        if (hasChanged('hide', 'hidden')) {
+            navigator.serviceWorker?.controller?.postMessage('CLEAR_MESSAGES')
         }
-        if (['hide', 'hiddenRegistry', 'urls'].some(Object.prototype.hasOwnProperty.bind(changes))) {
+        if (hasChanged('hide', 'hidden', 'urls')) {
             atom.set({ urls: await db.urls.read() })
         }
-        if (Object.keys(changes).some((change) => change.includes('sources'))) {
-            const settings = await db.settings.local.read()
+        if (hasChanged('sources')) {
+            const sources = await db.sources.read()
+            atom.set({ sources: createSourceMap(sources) })
 
+            const settings = await db.settings.local.read()
             if (settings.notifications) {
-                const sources = await db.sources.read()
-                api.Subscription.subscribe(
-                    sources.map((source) => source.id),
-                    await getMessagingToken()
-                )
+                await api.Subscription.subscribe(sources.map(({ id }) => id), await getMessagingToken())
             }
-            const sourceList = await db.sources.read()
-            atom.set({ sources: sourceList.reduce((map, source) => ({ ...map, [source.id]: source }), {}) })
-            interval.triggerInstantly()
         }
-        if (Object.prototype.hasOwnProperty.call(changes, 'maxOld')) {
-            atom.set({ maxOld: changes.maxOld })
-            interval.triggerInstantly()
+        if (hasChanged('maxOld')) {
+            atom.set({ maxOld: await db.urls.getMaxOld() })
         }
-        if (Object.prototype.hasOwnProperty.call(changes, 'localSettings')) {
+        if (hasChanged('localSettings')) {
             atom.set({ settings: await db.settings.local.read() })
         }
-        if (Object.prototype.hasOwnProperty.call(changes, 'link')) {
+        if (hasChanged('link')) {
             atom.set({ link: await db.link.read() })
         }
     })

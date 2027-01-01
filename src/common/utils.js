@@ -103,6 +103,9 @@ export function normalizeUrl (url) {
     }
 }
 
+// Some hosts publish chapters for paying users first.
+export const isLocked = (chapter) => chapter?.lockedUntil > Date.now()
+
 export function randomId (length = 20) {
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
     const cutoff = Math.floor(Math.random() * length * 9 + 1)

@@ -2,10 +2,12 @@
 import 'regenerator-runtime/runtime.js'
 import firebase from 'firebase/app'
 import 'firebase/messaging'
-import { db } from './storage'
-import { fetchUrls } from './fetch'
+import { API } from '../../common/api'
+import { createSync } from '../../common/sync'
+import { db } from '../storage'
 
 const version = __SWVERSION__ || 0
+const sync = createSync(db, API('', db))
 
 firebase.initializeApp({
     apiKey: 'AIzaSyBe2mv85Y9-oQJhDFeqzCLrTaetRp_Cm50',
@@ -24,10 +26,11 @@ function hasVisibleClients () {
 let fetchPromise
 async function handleMessage () {
     if (!fetchPromise) {
-        fetchPromise = fetchUrls()
+        fetchPromise = sync.refresh().finally(() => {
+            fetchPromise = undefined
+        })
     }
     await fetchPromise
-    fetchPromise = undefined
 
     const { newUrls } = await db.urls.read()
 

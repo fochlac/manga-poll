@@ -1,342 +1,273 @@
+import { withLock } from './lock'
+import { applyOperations, follow, markAllRead, markRead, unfollow } from './operations'
 import { normalizeSource, normalizeUrl, parse, randomId } from './utils'
 
-const NAMESPACES = {
-    SYNC: 'sync',
-    LOCAL: 'local'
-}
+const SYNC = 'sync'
+const LOCAL = 'local'
+const DEFAULT_MAX_OLD = 150
 
+/*
+ * Storage layout
+ * sync:  link { key }, uid, hide (chapters created before this timestamp are read)
+ * local: sources, urls (JSON), hidden { [chapterId]: true }, localSettings (JSON), maxOld,
+ *        syncState { key, lastModified, operations } - what this client knows about the linked account and which local
+ *        changes the server hasn't confirmed yet. Must stay local: the sync area is shared between browsers, the
+ *        sources are not.
+ */
 export function createDB (storage) {
-    const { read, write, keys, remove } = storage
+    const { read, write, remove } = storage
 
-    function normalizeSourceList (sources = []) {
-        return (Array.isArray(sources) ? sources : Object.values(sources || {})).map((source) => normalizeSource(source))
-    }
+    const normalizeSources = (sources) => Object.values(sources || {}).filter((source) => source?.id).map(normalizeSource)
 
-    function normalizeUrlList (urls = []) {
-        return (Array.isArray(urls) ? urls : Object.values(urls || {}))
-            .map((url) => normalizeUrl(url))
-            .reduce((list, url) => {
-                const duplicateIndex = list.findIndex((storedUrl) => storedUrl?.id === url?.id)
-
-                if (duplicateIndex === -1) {
-                    list.push(url)
-                }
-                else if ((url?.created || 0) >= (list[duplicateIndex]?.created || 0)) {
-                    list[duplicateIndex] = url
-                }
-
-                return list
-            }, [])
-    }
-
-    async function persistSources (sources) {
-        return write(NAMESPACES.LOCAL, { sources })
-    }
-
-    async function persistUrls (urls) {
-        return write(NAMESPACES.LOCAL, { urls: JSON.stringify(urls) })
-    }
-
-    async function readSources () {
-        const { sources } = await read(NAMESPACES.LOCAL, { sources: null })
-        const sourceList = sources || []
-        const normalizedSources = normalizeSourceList(sourceList)
-
-        if (JSON.stringify(sourceList) !== JSON.stringify(normalizedSources)) {
-            await persistSources(normalizedSources)
-        }
-
-        return normalizedSources
-    }
-
-    function writeSources (sources) {
-        return persistSources(normalizeSourceList(sources))
-    }
-
-    async function addSource (source) {
-        const sources = await readSources()
-        if (!sources.some(({ url, mangaId }) => source.url === url && mangaId === source.mangaId)) {
-            sources.push(source)
-            await writeSources(sources)
-        }
-        return sources
-    }
-
-    async function deleteSource (sourceId) {
-        const sources = await readSources()
-        const newSources = sources.filter((source) => source?.id !== sourceId)
-        await writeSources(newSources)
-
-        return newSources
-    }
-
-    async function isDirty () {
-        const { urls, sources } = await read(NAMESPACES.LOCAL, ['urls', 'sources'])
-
-        return !!urls || !!sources
-    }
-
-    async function getFilteredSortedUrls () {
-        const { hide } = await read(NAMESPACES.SYNC, { hide: 0 })
-        const { urls } = await read(NAMESPACES.LOCAL, { urls: '[]' })
-
-        const hiddenChapters = await readHiddenChapters()
-        const rawUrlList = parse(urls, [])
-        const urlList = normalizeUrlList(rawUrlList)
-
-        if (JSON.stringify(rawUrlList) !== JSON.stringify(urlList)) {
-            await persistUrls(urlList)
-        }
-
-        const checkOld = (chapter) => {
-            if (hide && chapter.created < hide || hiddenChapters[chapter.id]) {
-                return true
-            }
-            return false
-        }
-
-        const [oldUrls, newUrls] = Object.values(urlList)
-            .sort((url1, url2) => {
-                const diff = url2.created - url1.created
-                if (Math.abs(diff) < 500) {
-                    return String(url2.chapter).localeCompare(url1.chapter) || String(url2.title).localeCompare(url1.title)
-                }
-                return diff
-            })
-            .reduce(([oldUrls, newUrls], url) => {
-                if (checkOld(url)) {
-                    oldUrls.push(url)
-                }
-                else {
-                    newUrls.push(url)
-                }
-                return [oldUrls, newUrls]
-            }, [[], []])
-
-        return {
-            oldUrls,
-            newUrls
-        }
-    }
-
-    async function readHiddenChapters () {
-        const { hiddenRegistry } = await read(NAMESPACES.LOCAL, { hiddenRegistry: '["hiddenChapters"]' })
-        const registry = await parse(hiddenRegistry, ['hiddenChapters'])
-        const list = Array.isArray(registry) ? registry : registry.list
-        const storeDefaultMap = list.reduce((storeDefaultMap, store) => {
-            storeDefaultMap[store] = '{}'
-            return storeDefaultMap
-        }, {})
-
-        const result = await read(NAMESPACES.LOCAL, storeDefaultMap)
-        const hiddenChapters = Object.values(result).reduce((hiddenChapters, store) => {
-            return {
-                ...hiddenChapters,
-                ...parse(store, {})
-            }
-        }, {})
-        return hiddenChapters
-    }
-
-    async function writeHiddenChapters (hiddenChapters) {
-        const stores = [{length: 0}]
-        Object.keys(hiddenChapters).forEach((chapter) => {
-            const currentStore = stores[stores.length - 1]
-            currentStore[chapter] = true
-            currentStore.length += chapter.length
-            if (currentStore.length > 1500) {
-                delete currentStore.length
-                stores.push({ length: 0 })
+    function normalizeUrls (urls) {
+        const map = new Map()
+        Object.values(urls || {}).forEach((rawUrl) => {
+            const url = normalizeUrl(rawUrl)
+            if (url?.id && (url.created || 0) >= (map.get(url.id)?.created || 0)) {
+                map.set(url.id, url)
             }
         })
-        delete stores[stores.length - 1].length
-        const writeObject = stores.reduce((writeObject, store, index) => {
-            const name = `hiddenChapters_${index}`
-            writeObject.hiddenRegistry.list.push(name)
-            writeObject[name] = JSON.stringify(store)
-            return writeObject
-        }, {hiddenRegistry: {update: Date.now(), list: []}})
-        const hiddenRegistry = writeObject.hiddenRegistry
-        writeObject.hiddenRegistry = JSON.stringify(writeObject.hiddenRegistry)
-        await write(NAMESPACES.LOCAL, writeObject)
-        try {
-            const storageKeys = await keys(NAMESPACES.LOCAL)
-            const toBeDeleted = storageKeys.filter((key) => key.startsWith('hiddenChapters_') && !hiddenRegistry.list.includes(key))
-            await remove(NAMESPACES.LOCAL, toBeDeleted)
-        }
-        catch (e) { /* empty */ }
+        return Array.from(map.values())
     }
 
-    async function hideUrl (id) {
-        const hiddenChapters = await readHiddenChapters()
-        hiddenChapters[id] = true
-        return writeHiddenChapters(hiddenChapters)
-    }
+    async function migrateHiddenChapters () {
+        const { hidden, hiddenRegistry } = await read(LOCAL, { hidden: null, hiddenRegistry: null })
+        if (hidden) return
 
-    async function hideAllUrls (timestamp) {
-        writeHiddenChapters({})
-        return write(NAMESPACES.SYNC, { hide: timestamp })
-    }
-
-    function writeUrls (urls) {
-        return persistUrls(normalizeUrlList(urls))
+        const registry = parse(hiddenRegistry, null)
+        const names = Array.isArray(registry) ? registry : registry?.list || ['hiddenChapters']
+        const stores = await read(LOCAL, Object.fromEntries(names.map((name) => [name, '{}'])))
+        await write(LOCAL, { hidden: Object.assign({}, ...Object.values(stores).map((store) => parse(store, {}))) })
+        await remove(LOCAL, [...names, 'hiddenRegistry'])
     }
 
     async function init () {
-        const { hide, uid } = await read(NAMESPACES.SYNC, { hide: false, uid: false })
+        await migrateHiddenChapters()
+
+        const { hide, uid, link } = await read(SYNC, { hide: 0, uid: '', link: null })
         if (!hide) {
-            const today = new Date()
-            today.setHours(0, 0, 0, 0)
-            write(NAMESPACES.SYNC, { hide: today.getTime() })
+            await write(SYNC, { hide: new Date().setHours(0, 0, 0, 0) })
         }
         if (!uid || uid === 'anon_') {
-            let newUid
-            const link = await getLink()
-            if (link?.key) {
-                newUid = link.key
+            await write(SYNC, { uid: link?.key || createAnonymousId() })
+        }
+
+        const { sources, urls } = await read(LOCAL, { sources: [], urls: '[]' })
+        const normalizedSources = normalizeSources(sources)
+        if (JSON.stringify(sources) !== JSON.stringify(normalizedSources)) {
+            await write(LOCAL, { sources: normalizedSources })
+        }
+        const normalizedUrls = JSON.stringify(normalizeUrls(parse(urls, [])))
+        if (urls !== normalizedUrls) {
+            await write(LOCAL, { urls: normalizedUrls })
+        }
+    }
+
+    const createAnonymousId = () => `anon_${randomId()}`
+
+    const ready = withLock('db', init).catch((e) => console.error('Error initializing storage.', e))
+
+    // every read-modify-write has to go through here, otherwise contexts overwrite each other's changes
+    const change = (fn) => ready.then(() => withLock('db', fn))
+
+    async function get (namespace, key, fallback) {
+        await ready
+        return getRaw(namespace, key, fallback)
+    }
+
+    // for use inside of change()
+    const getRaw = async (namespace, key, fallback) => (await read(namespace, { [key]: fallback }))[key] ?? fallback
+    const getSources = () => getRaw(LOCAL, 'sources', [])
+    const getUrls = async () => parse(await getRaw(LOCAL, 'urls', '[]'), [])
+    const getHidden = () => getRaw(LOCAL, 'hidden', {})
+    const getHide = async () => Number(await getRaw(SYNC, 'hide', 0)) || 0
+    const getLink = () => getRaw(SYNC, 'link', null)
+
+    async function getSyncState () {
+        const link = await getLink()
+        if (!link?.key) return null
+
+        const syncState = await getRaw(LOCAL, 'syncState', null)
+        return syncState?.key === link.key ? syncState : { key: link.key, lastModified: 0, operations: [] }
+    }
+
+    async function writeWithOperation (values, operation) {
+        const syncState = await getSyncState()
+        if (syncState) {
+            values.syncState = { ...syncState, operations: [...syncState.operations, operation] }
+        }
+        await write(LOCAL, values)
+    }
+
+    function addSource (rawSource) {
+        return change(async () => {
+            const source = normalizeSource(rawSource)
+            const sources = await getSources()
+            if (sources.some(({ id, url, mangaId }) => id === source.id || url === source.url && mangaId === source.mangaId)) {
+                return
             }
-            else {
-                newUid = `anon_${randomId()}`
+            await writeWithOperation({ sources: [...sources, source] }, follow(source.id))
+        })
+    }
+
+    function deleteSource (sourceId) {
+        return change(async () => {
+            const sources = await getSources()
+            const urls = await getUrls()
+            await writeWithOperation({
+                sources: sources.filter(({ id }) => id !== sourceId),
+                urls: JSON.stringify(urls.filter((url) => url.sourceId !== sourceId))
+            }, unfollow(sourceId))
+        })
+    }
+
+    async function splitUrls () {
+        const [hide, hidden, urls] = await Promise.all([getHide(), getHidden(), getUrls()])
+        const oldUrls = []
+        const newUrls = []
+        urls.sort((url1, url2) => {
+            const diff = url2.created - url1.created
+            if (Math.abs(diff) < 500) {
+                return String(url2.chapter).localeCompare(url1.chapter) || String(url2.title).localeCompare(url1.title)
             }
-            write(NAMESPACES.SYNC, { uid: newUid })
-        }
+            return diff
+        }).forEach((url) => (url.created < hide || hidden[url.id] ? oldUrls : newUrls).push(url))
 
-        await readSources()
-
-        const { urls } = await read(NAMESPACES.LOCAL, { urls: '[]' })
-        const urlList = parse(urls, [])
-        const normalizedUrls = normalizeUrlList(urlList)
-        if (JSON.stringify(urlList) !== JSON.stringify(normalizedUrls)) {
-            await persistUrls(normalizedUrls)
-        }
+        return { oldUrls, newUrls }
     }
 
-    async function setMaxOld (maxOld) {
-        await write(NAMESPACES.LOCAL, { maxOld })
+    async function hideUntilLatest ({ oldUrls, newUrls }) {
+        const until = Math.max(0, ...[...oldUrls, ...newUrls].map(({ created }) => created || 0)) + 1
+        if (until <= await getHide()) return
+
+        await write(SYNC, { hide: until })
+        await writeWithOperation({ hidden: {} }, markAllRead(until))
     }
 
-    async function getMaxOld () {
-        const { maxOld } = await read(NAMESPACES.LOCAL, { maxOld: 150 })
-        return maxOld
+    function hideUrl (id) {
+        return change(async () => {
+            const urls = await splitUrls()
+            if (urls.oldUrls.some((url) => url.id === id)) return
+
+            if (urls.newUrls.length === 1 && urls.newUrls[0].id === id) {
+                return hideUntilLatest(urls)
+            }
+            await writeWithOperation({ hidden: { ...await getHidden(), [id]: true } }, markRead(id))
+        })
     }
 
-    async function setLink (link) {
-        const update = { link }
-        if (link) {
-            const { key, lastModified } = link
-            update.link = {key, lastModified}
-        }
-        else {
-            update.uid = null
-        }
+    const hideAllUrls = () => change(async () => hideUntilLatest(await splitUrls()))
 
-        await write(NAMESPACES.SYNC, update)
+    // requestedIds are the sources that were used to fetch the urls, prune drops everything that wasn't fetched again
+    function importUrls (freshUrls, { requestedIds, prune = false }) {
+        return change(async () => {
+            const tracked = new Set((await getSources()).map(({ id }) => id))
+            const requested = new Set(requestedIds)
+            // the server answers with the id of the original, if a source was detected as duplicate
+            const replaced = new Set(freshUrls.map(({ sourceId }) => sourceId).filter((id) => !requested.has(id)))
+            const current = await getRaw(LOCAL, 'urls', '[]')
+            const urls = JSON.stringify(
+                normalizeUrls([...(prune ? [] : parse(current, [])), ...freshUrls])
+                    .filter(({ sourceId }) => tracked.has(sourceId) || replaced.has(sourceId))
+            )
+            if (urls !== current) {
+                await write(LOCAL, { urls })
+            }
+        })
     }
 
-    async function getLink () {
-        const { link } = await read(NAMESPACES.SYNC, ['link'])
-        return link
+    const getAccountData = async () => ({
+        sources: (await getSources()).map(({ id }) => id),
+        hiddenChapters: await getHidden(),
+        hide: await getHide()
+    })
+
+    async function connect ({ key, lastModified, sources, hiddenChapters, hide }) {
+        await write(LOCAL, {
+            sources: normalizeSources(sources),
+            hidden: hiddenChapters || {},
+            urls: '[]',
+            syncState: { key, lastModified, operations: [] }
+        })
+        await write(SYNC, { link: { key }, uid: key, hide: Number(hide) || 0 })
     }
 
-    async function getHide () {
-        const { hide } = await read(NAMESPACES.SYNC, { hide: 0 })
-        return hide
+    // Stores the server state on top of which all operations are applied, that were added while waiting for the server.
+    function confirmSync ({ key, confirmed, lastModified, account }) {
+        return change(async () => {
+            const syncState = await getSyncState()
+            if (syncState?.key !== key) return
+
+            const operations = syncState.operations.slice(confirmed)
+            const values = { syncState: { key, lastModified, operations } }
+            if (account) {
+                const localSources = await getSources()
+                const remoteSources = normalizeSources(account.sources)
+                if (!syncState.lastModified && !remoteSources.length && localSources.length) {
+                    // first contact with an empty account: keep the only existing copy
+                    operations.push(...localSources.map(({ id }) => follow(id)))
+                }
+                const sourceMap = new Map([...localSources, ...remoteSources].map((source) => [source.id, source]))
+                const merged = applyOperations({ ...account, sources: remoteSources.map(({ id }) => id) }, operations)
+                values.sources = merged.sources.map((id) => sourceMap.get(id)).filter(Boolean)
+                values.hidden = merged.hiddenChapters
+                if (merged.hide && merged.hide !== await getHide()) {
+                    await write(SYNC, { hide: merged.hide })
+                }
+            }
+            await write(LOCAL, values)
+        })
     }
-
-    async function writeLocalSettings (settings) {
-        return write(NAMESPACES.LOCAL, { localSettings: JSON.stringify(settings) })
-    }
-
-    async function getLocalSettings () {
-        const { localSettings } = await read(NAMESPACES.LOCAL, { localSettings: '{}' })
-        return parse(localSettings, {})
-    }
-
-    async function getLinkData () {
-        const sources = await readSources()
-        const { hide } = await read(NAMESPACES.SYNC, { hide: 0 })
-        const hiddenChapters = await readHiddenChapters()
-
-        return {
-            sources: sources.map((source) => source.id),
-            hiddenChapters,
-            hide: Number(hide)
-        }
-    }
-
-    async function setLinkData ({ sources, hiddenChapters, hide, key }) {
-        const normalizedSources = normalizeSourceList(sources)
-        const storedSources = (await readSources()).reduce((ss, source) => source ? ({ ...ss, [source.id]: source }) : ss, {})
-        const hasChangedSources = Object.keys(storedSources).length !== normalizedSources.length ||
-            normalizedSources.some(({id, ...linkSource}) => {
-                const source = storedSources[id]
-                return !source || Object.keys(linkSource).some((attr) => linkSource[attr] !== source[attr])
-            })
-        const promises = [Promise.resolve()]
-        if (hasChangedSources) {
-            promises.push(writeSources(normalizedSources))
-        }
-        const settings = await read(NAMESPACES.SYNC, { hide: 0, uid: '' })
-        const currentHiddenChapters = await readHiddenChapters()
-        if (
-            JSON.stringify(currentHiddenChapters) !== JSON.stringify(hiddenChapters) ||
-            String(settings.hide) !== String(hide) ||
-            String(settings.uid) !== String(key)
-        ) {
-            promises.push(write(NAMESPACES.SYNC, {
-                hide,
-                uid: key
-            }), writeHiddenChapters(hiddenChapters))
-        }
-
-        await Promise.all(promises)
-    }
-
-    async function readUid () {
-        const { uid } = await read(NAMESPACES.SYNC, { uid: '' })
-        return uid
-    }
-
-    async function writeUid (newUid) {
-        await write(NAMESPACES.SYNC, { uid: newUid })
-        return newUid
-    }
-
-    init()
 
     return {
+        onChange: storage.addListener,
         sources: {
-            read: readSources,
-            import: writeSources,
+            read: () => get(LOCAL, 'sources', []),
             add: addSource,
             delete: deleteSource
         },
-        settings: {
-            local: {
-                read: getLocalSettings,
-                set: writeLocalSettings
-            },
-            uid: {
-                read: readUid,
-                write: writeUid
-            }
-        },
-        isDirty,
         urls: {
-            read: getFilteredSortedUrls,
+            read: () => ready.then(splitUrls),
+            import: importUrls,
             hide: hideUrl,
             hideAll: hideAllUrls,
-            import: writeUrls,
-            setMaxOld,
-            getMaxOld,
-            getHide
+            getHide: () => ready.then(getHide),
+            getMaxOld: () => get(LOCAL, 'maxOld', DEFAULT_MAX_OLD),
+            setMaxOld: (maxOld = DEFAULT_MAX_OLD) => write(LOCAL, { maxOld })
         },
-        onChange: storage.addListener,
+        settings: {
+            local: {
+                read: async () => parse(await get(LOCAL, 'localSettings', '{}'), {}),
+                set: (settings) => write(LOCAL, { localSettings: JSON.stringify(settings) })
+            },
+            uid: {
+                read: () => get(SYNC, 'uid', '')
+            }
+        },
         link: {
-            set: setLink,
-            read: getLink,
-            local: getLinkData,
-            setLocal: setLinkData
-        }
+            read: () => get(SYNC, 'link', null),
+            connect: (account) => change(() => connect(account)),
+            // blocks local changes until the account exists, so none of them gets lost
+            create: (insert) => change(async () => {
+                if ((await getLink())?.key) return
+                const { key, lastModified } = await insert(await getAccountData())
+                await write(LOCAL, { syncState: { key, lastModified, operations: [] } })
+                await write(SYNC, { link: { key }, uid: key })
+            }),
+            remove: () => change(async () => {
+                await write(SYNC, { link: null, uid: createAnonymousId() })
+                await remove(LOCAL, ['syncState'])
+            })
+        },
+        sync: {
+            read: () => ready.then(getSyncState),
+            confirm: confirmSync,
+            getAccountData: () => ready.then(getAccountData)
+        },
+        reset: () => change(async () => {
+            await write(SYNC, { link: null, uid: createAnonymousId() })
+            await remove(LOCAL, ['syncState'])
+            await write(LOCAL, { sources: [], urls: '[]', hidden: {}, localSettings: '{}' })
+        })
     }
 }

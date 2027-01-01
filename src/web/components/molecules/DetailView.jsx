@@ -105,7 +105,7 @@ export function DetailView ({ onClose, source, urls, small }) {
         if (source?.id) {
             dispatch('fetchSourceChapters', source.id)
         }
-    }, [source]) // eslint-disable-line react-hooks/exhaustive-deps
+    }, [source?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
     if (!source) return null
 

@@ -9,6 +9,7 @@
     "watch": "webpack -w",
     "package": "npm i && npm run build:package && node ./zip-files.js",
     "test:package": "cd ./dist/extension_firefox_source && npm i && npm run package && cd ../.. &&  node ./compare-source.js",
+    "test": "jest",
     "format": "prettier-eslint 'src/**/*.js'",
     "major": "node build/release.js major",
     "minor": "node build/release.js minor",
@@ -16,6 +17,10 @@
     "publish:chrome": "node build/publish.mjs"
   },
   "jest": {
+    "transform": {
+      "[\\\\/]server[\\\\/]src[\\\\/].*\\.[jt]s$": "<rootDir>/server/jest-transform.js",
+      "\\.jsx?$": "babel-jest"
+    },
     "roots": [
       "./src/",
       "./server/src/"

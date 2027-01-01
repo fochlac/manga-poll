@@ -1,9 +1,8 @@
-import { resolve } from 'path'
-import { createWrite, readFile } from './utils/db'
+import { createWrite, getDbPath, readFile } from './utils/db'
 import { getUrlKey } from './utils/keys'
 import { getHost, isAsuraHost, normalizeAsuraChapter, normalizeAsuraUrl } from './utils/parse'
 
-const urlsPath = resolve(__dirname, '../db/urls.json')
+const urlsPath = getDbPath('urls.json')
 
 declare global {
     interface Url {
@@ -14,6 +13,8 @@ declare global {
         host: string
         created: number
         sourceId: string
+        // end of the early access for paying users
+        lockedUntil?: number
     }
 }
 
@@ -172,13 +173,16 @@ export function updateUrl (source: Source, newUrl: Partial<Url>) {
     stored.url = newUrl.url
     stored.chapter = newUrl.chapter
     stored.host = newUrl.host
+    if (newUrl.lockedUntil !== undefined) {
+        stored.lockedUntil = newUrl.lockedUntil
+    }
     writeUrls(urls)
     return urls[key]
 }
 
 export function addUrl (source: Source, isNew = false) {
     return (newEntry: Url) => {
-        const entry = {
+        const entry: Url = {
             url: newEntry.url,
             id: getUrlKey(newEntry, source.id),
             created: !isNew ? Date.now() : newEntry.created,
@@ -186,6 +190,9 @@ export function addUrl (source: Source, isNew = false) {
             host: newEntry.host,
             title: source.title,
             sourceId: source.id
+        }
+        if (newEntry.lockedUntil) {
+            entry.lockedUntil = newEntry.lockedUntil
         }
         urls[entry.id] = entry
         addUrlToMaps(urls, entry)

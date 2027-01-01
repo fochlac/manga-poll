@@ -1,75 +1,58 @@
-import { hideChapter } from '../../common/urls'
-import { getHost } from '../../common/utils'
+import { getHost, isLocked } from '../../common/utils'
 
 const controller = chrome || browser
 
-export function initMessageHandler (db, Api) {
-    controller.runtime.onMessage.addListener((request, _sender, sendResponseRaw) => {
-        console.log('request', request)
-        const sendResponse = (response) => {
-            console.log('response', response)
-            sendResponseRaw(response)
-        }
+export function initMessageHandler (db, sync) {
+    const handlers = {
+        async PAGE_MATCH ({ source: page }) {
+            if (!page?.id || !page.title || !page.url) return {}
 
-        if (request?.action === 'PAGE_MATCH') {
-            if (request?.source?.id && request.source.title && request.source.url) {
-                db.sources.read().then(async (sources) => {
-                    const source = sources?.find((source) => getHost(source.url) === getHost(request.source.url) && String(source.mangaId) === String(request.source.id))
-                    if (!source) {
-                        return sendResponse({ action: 'SHOW_BOOKMARK' })
-                    }
-                    else if (request.source.chapter) {
-                        const { newUrls } = await db.urls.read()
-                        const url = newUrls.find((url) => url.sourceId === source.id && url.chapter === request.source.chapter)
-
-                        if (url) {
-                            return sendResponse({ action: 'TRACK_PROGRESS', url, source })
-                        }
-                    }
-
-                    // close message channel by sending empty response
-                    sendResponse({})
-                })
-                return true
+            const sources = await db.sources.read()
+            const source = sources.find(({ url, mangaId }) => getHost(url) === getHost(page.url) && String(mangaId) === String(page.id))
+            if (!source) {
+                return { action: 'SHOW_BOOKMARK' }
             }
-        }
-        else if (request?.action === 'SOURCES') {
-            db.sources.read().then((sources) => {
-                sendResponse({
-                    sources: sources.reduce((source) => source.url)
-                })
-            })
-            return true
-        }
-        else if (request?.action === 'SAVE_BOOKMARK') {
-            if (request.source?.mangaId && request.source.title && request.source.url && request.source.type) {
-                Api.Source.insert(request.source)
-                    .then((source) => db.sources.add(source))
-                    .then(() => {
-                        sendResponse({ action: 'SAVE_BOOKMARK_SUCCESS' })
-                    })
-                    .catch(() => {
-                        sendResponse({ action: 'SAVE_BOOKMARK_ERROR' })
-                    })
-                return true
+            if (page.chapter) {
+                const { newUrls } = await db.urls.read()
+                const url = newUrls.find(({ sourceId, chapter }) => sourceId === source.id && chapter === page.chapter)
+                // the page of a locked chapter only shows a paywall
+                if (url && !isLocked(url)) {
+                    return { action: 'TRACK_PROGRESS', url, source }
+                }
             }
+            return {}
+        },
+        async SAVE_BOOKMARK ({ source }) {
+            try {
+                await sync.follow(source)
+                return { action: 'SAVE_BOOKMARK_SUCCESS' }
+            }
+            catch (e) {
+                console.error(e)
+                return { action: 'SAVE_BOOKMARK_ERROR' }
+            }
+        },
+        async MARK_READ ({ url }) {
+            if (!url?.id) {
+                return { action: 'MARK_READ_ERROR' }
+            }
+            await db.urls.hide(url.id)
+            return { action: 'MARK_READ_SUCCESS' }
+        },
+        async REQUEST_LINK () {
+            return { action: 'LINK_RESPONSE', link: await db.link.read() }
+        }
+    }
 
-            sendResponse({ action: 'SAVE_BOOKMARK_ERROR' })
-        }
-        else if (request?.action === 'MARK_READ') {
-            if (request.url) {
-                hideChapter(db, request.url.id)
-                sendResponse({ action: 'MARK_READ_SUCCESS' })
-                return true
-            }
-            sendResponse({ action: 'MARK_READ_ERROR' })
-        }
-        else if (request?.action === 'REQUEST_LINK') {
-            db.link.read()
-                .then((link) => {
-                    sendResponse({ action: 'LINK_RESPONSE', link })
-                })
-            return true
-        }
+    controller.runtime.onMessage.addListener((request, _sender, sendResponse) => {
+        const handler = handlers[request?.action]
+        if (!handler) return
+
+        handler(request).then(sendResponse, (e) => {
+            console.error(e)
+            sendResponse({})
+        })
+        // keeps the message channel open for the asynchronous response
+        return true
     })
 }

@@ -302,6 +302,13 @@ interface RemoteUrlCategorizationResult {
     newUrls: Partial<Url>[]
     warnings: (string | number)[][]
 }
+// undefined means that the parser doesn't know it
+function hasLockChanged (stored: Url, url: Partial<Url>) {
+    const isLocked = ({ lockedUntil }: Partial<Url>) => lockedUntil > Date.now()
+
+    return url.lockedUntil !== undefined && url.lockedUntil !== stored.lockedUntil && (isLocked(url) || isLocked(stored))
+}
+
 const invalidUrls = {}
 export function categorizeRemoteUrls (
     urlList: Partial<Url>[],
@@ -330,7 +337,7 @@ export function categorizeRemoteUrls (
             else if (
                 isValid &&
                 stored &&
-                (stored.url !== url.url || (!stored.chapter && url.chapter))
+                (stored.url !== url.url || (!stored.chapter && url.chapter) || hasLockChanged(stored, url))
             ) {
                 collector.oldUrls.push({
                     ...url,

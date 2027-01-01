@@ -1,48 +1,30 @@
 import localForage from 'localforage'
 import { createDB } from '../common/db'
 
-let onChange = Function.prototype
+// used by the page and its service worker, the channel informs all other tabs and the service worker about changes
+const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('manga-scout-storage')
+const listeners = []
 
-function read (_namespace, keyMap) {
-    const values = (Array.isArray(keyMap) ? keyMap : Object.keys(keyMap)).map(async (key) => ({
-        [key]: (await localForage.getItem(key)) || keyMap[key]
-    }))
-
-    return Promise.all(values).then((values) => values.reduce((map, data) => ({ ...map, ...data }), {}))
+function notify (keys) {
+    channel?.postMessage(keys)
+    listeners.forEach((callback) => callback(keys))
 }
 
-async function write (_namespace, keyPairs) {
-    await Promise.all(Object.keys(keyPairs).map(async (key) => await localForage.setItem(key, keyPairs[key])))
-    onChange(keyPairs)
-}
-
-async function keys (_namespace) {
-    return await localForage.keys()
-}
-
-async function remove (_namespace, keys) {
-    await Promise.all(keys.map((key) => localForage.removeItem(key)))
-    onChange(keys.reduce((keyMap, key) => {
-        keyMap[key] = null
-        return keyMap
-    }, {}))
-}
-
-function addListener (callback = Function.prototype) {
-    onChange = callback
-    return window.addEventListener('storage', () => {
-        callback(Object.keys(localStorage))
-    })
-}
-
-const storage = {
-    read,
-    write,
-    keys,
-    remove,
-    addListener
-}
-
-const db = createDB(storage)
-
-export { db }
+export const db = createDB({
+    async read (_namespace, defaults) {
+        const entries = Object.entries(defaults).map(async ([key, fallback]) => [key, await localForage.getItem(key) ?? fallback])
+        return Object.fromEntries(await Promise.all(entries))
+    },
+    async write (_namespace, values) {
+        await Promise.all(Object.entries(values).map(([key, value]) => localForage.setItem(key, value)))
+        notify(Object.keys(values))
+    },
+    async remove (_namespace, keys) {
+        await Promise.all(keys.map((key) => localForage.removeItem(key)))
+        notify(keys)
+    },
+    addListener (callback) {
+        listeners.push(callback)
+        channel?.addEventListener('message', ({ data }) => callback(data))
+    }
+})

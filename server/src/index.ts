@@ -14,6 +14,7 @@ import { createRateLimiter } from './utils/rate-limiter'
 import { createStatsEndpoints } from './stats'
 import { initImages } from './utils/images'
 import { findAndCleanDuplicates } from './duplicates'
+import { flushWrites } from './utils/db'
 
 import './parser/parse-fanfox'
 import './parser/parse-madara'
@@ -28,7 +29,7 @@ import './parser/parse-flame'
 
 const app = express()
 const server = createServer(app)
-app.use(cors(), compression(), express.json(), express.static(resolve(__dirname, '../../dist/web')))
+app.use(cors(), compression(), express.json({ limit: '2mb' }), express.static(resolve(__dirname, '../../dist/web')))
 initImages(app)
 
 app.use(createRateLimiter(50, 30))
@@ -54,6 +55,12 @@ app.get('/*', (_req, res) => {
 const port = !isNaN(Number(process.env.PORT)) ? Number(process.env.PORT) : 43214
 
 findAndCleanDuplicates()
+
+;['SIGINT', 'SIGTERM'].forEach((signal) => process.on(signal, () => {
+    // clients already got the confirmation for those changes
+    flushWrites()
+    process.exit(0)
+}))
 
 server.listen(port, '0.0.0.0', () => {
     console.log(`listening to http://localhost:${port}/`)

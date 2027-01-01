@@ -65,7 +65,7 @@ export function subscriptionsController (app) {
                 await Promise.all(subscribe.map((topic) => admin.messaging().subscribeToTopic([key], topic)))
             }
             if (unsubscribe.length) {
-                await Promise.all(subscribe.map((topic) => admin.messaging().unsubscribeFromTopic([key], topic)))
+                await Promise.all(unsubscribe.map((topic) => admin.messaging().unsubscribeFromTopic([key], topic)))
             }
             console.log(
                 (subscribe.length && `Subscribed ${subscribe.length} topics`) || '',

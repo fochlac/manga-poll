@@ -1,168 +1,64 @@
-function createApi (baseUrl, db) {
-    let uid
-    const getHeader = async () => {
-        if (!uid) {
-            uid = await db.settings.uid.read()
-        }
+const TIMEOUT = 30 * 1000
 
-        return {
-            msuid: uid,
-            Accept: 'application/json',
-            'Content-Type': 'application/json'
-        }
-    }
-    async function postSource (source) {
-        return fetch(`${baseUrl}/api/sources`, {
-            method: 'post',
-            body: JSON.stringify(source),
-            headers: await getHeader()
-        })
-            .then((res) => res.json())
-            .catch((error) => ({ valid: false, error }))
-            .then((data) => data.payload)
-    }
-
-    async function addSourceFromUrl (url) {
-        return fetch(`${baseUrl}/api/sources/addFromUrl`, {
-            method: 'post',
-            body: JSON.stringify({ url }),
-            headers: await getHeader()
-        })
-            .then((res) => res.json())
-            .catch((error) => ({ valid: false, error }))
-    }
-
-    async function checkSources (sources) {
-        return fetch(`${baseUrl}/api/sources/bulkMatch`, {
-            method: 'post',
-            body: JSON.stringify({ sources }),
-            headers: await getHeader()
-        })
-            .then((res) => res.json())
-            .catch((error) => ({ valid: false, error }))
-    }
-
-    async function readUrls (sources = [], limit, date, requiredPerSource) {
-        return fetch(
-            `${baseUrl}/api/urls/fetch`,
-            {
-                method: 'post',
-                body: JSON.stringify({
-                    sources,
-                    date,
-                    limit,
-                    requiredPerSource
-                }),
-                headers: await getHeader()
+export function API (baseUrl, db) {
+    async function request (method, path, body) {
+        const controller = new AbortController()
+        const timeout = setTimeout(() => controller.abort(), TIMEOUT)
+        try {
+            const response = await fetch(`${baseUrl}/api${path}`, {
+                method,
+                body: body && JSON.stringify(body),
+                signal: controller.signal,
+                headers: {
+                    msuid: await db.settings.uid.read(),
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json'
+                }
+            })
+            const { status } = response
+            if (status === 204 || status === 304) {
+                return { valid: true, payload: null, status }
             }
-        )
-            .then((res) => res.json())
-            .then((data) => data.payload || [])
+            const data = await response.json().catch(() => ({ valid: false, reason: status === 404 ? 'unsupported' : undefined }))
+            return { ...data, status }
+        }
+        catch (error) {
+            return { valid: false, error }
+        }
+        finally {
+            clearTimeout(timeout)
+        }
     }
 
-    async function addSubscriptions (topics = [], key) {
-        return fetch(`${baseUrl}/api/subscriptions`, {
-            method: 'post',
-            body: JSON.stringify({
-                topics,
-                key
-            }),
-            headers: await getHeader()
-        })
-            .then((res) => res.json())
-            .catch((error) => ({ valid: false, error }))
-    }
-
-    async function deleteSubscriptions (topics = [], key) {
-        return fetch(`${baseUrl}/api/subscriptions`, {
-            method: 'delete',
-            body: JSON.stringify({
-                topics,
-                key
-            }),
-            headers: await getHeader()
-        })
-            .then((res) => res.json())
-            .catch((error) => ({ valid: false, error }))
-    }
-
-    async function readLink (key, changedSince) {
-        return fetch(`${baseUrl}/api/links/${key}${changedSince ? `?changedSince=${changedSince}` : ''}`, {
-            method: 'get',
-            headers: await getHeader()
-        })
-            .then((res) => res.status === 304 ? ({ valid: true, payload: null }) : res.json())
-            .catch((error) => ({ valid: false, error }))
-    }
-
-    async function readHosts () {
-        return fetch(`${baseUrl}/api/sources/hosts`, {
-            method: 'get',
-            headers: await getHeader()
-        })
-            .then((res) => res.status === 304 ? ({ valid: true, payload: null }) : res.json())
-            .catch((error) => ({ valid: false, error }))
-    }
-
-    async function updateLink (key, updateSet) {
-        return fetch(`${baseUrl}/api/links/${key}`, {
-            method: 'put',
-            body: JSON.stringify(updateSet),
-            headers: await getHeader()
-        })
-            .then((res) => res.json())
-            .catch((error) => ({ valid: false, error }))
-    }
-
-    async function deleteLink (key) {
-        return fetch(`${baseUrl}/api/links/${key}`, {
-            method: 'delete',
-            headers: await getHeader()
-        })
-            .then((res) => String(res.status) === '204' ? Promise.resolve({ valid: true }) : Promise.reject())
-            .catch((error) => ({ valid: false, error }))
-    }
-
-    async function createLink (initSet) {
-        return fetch(`${baseUrl}/api/links`, {
-            method: 'post',
-            body: JSON.stringify(initSet),
-            headers: await getHeader()
-        })
-            .then((res) => res.json())
-            .catch((error) => ({ valid: false, error }))
+    async function requestPayload (...args) {
+        const { valid, payload, status, error } = await request(...args)
+        if (!valid || !payload) {
+            throw error || new Error(`Request to "${args[1]}" failed with status ${status}.`)
+        }
+        return payload
     }
 
     return {
         Urls: {
-            read: readUrls
+            read: (sources, limit, date, requiredPerSource) =>
+                requestPayload('POST', '/urls/fetch', { sources, date, limit, requiredPerSource })
         },
         Source: {
-            insert: postSource,
-            fromUrl: addSourceFromUrl,
-            checkSources
+            insert: (source) => requestPayload('POST', '/sources', source)
         },
         Subscription: {
-            subscribe: addSubscriptions,
-            unsubscribe: deleteSubscriptions
+            subscribe: (topics, key) => request('POST', '/subscriptions', { topics, key }),
+            unsubscribe: (topics, key) => request('DELETE', '/subscriptions', { topics, key })
         },
         Link: {
-            insert: createLink,
-            update: updateLink,
-            read: readLink,
-            delete: deleteLink
+            insert: (account) => request('POST', '/links', account),
+            read: (key, changedSince) => request('GET', `/links/${key}${changedSince ? `?changedSince=${changedSince}` : ''}`),
+            update: (key, account) => request('PUT', `/links/${key}`, account),
+            sync: (key, changes) => request('POST', `/links/${key}/sync`, changes),
+            delete: (key) => request('DELETE', `/links/${key}`)
         },
         Hosts: {
-            read: readHosts
+            read: () => request('GET', '/sources/hosts')
         }
     }
-}
-
-const apis = {}
-
-export const API = (baseUrl = '', db) => {
-    if (!apis[baseUrl]) {
-        apis[baseUrl] = createApi(baseUrl, db)
-    }
-    return apis[baseUrl]
 }

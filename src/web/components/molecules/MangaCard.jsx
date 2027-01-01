@@ -11,6 +11,7 @@ import { FlexColumn, FlexRow } from '../atoms/Layout'
 import { Link } from '../atoms/Link'
 import { Label } from '../atoms/Typography'
 import { ChapterRowSimple } from './ChapterRowSimple'
+import { LockInfo } from './LockInfo'
 
 const Row = styled.li`
     display: flex;
@@ -87,6 +88,7 @@ export const MangaCard = memo(({ chapters, sourceId, showDetails, search }) => {
                                         <Link newTab href={continueChapter.url}>
                                             <b>{`Chapter ${continueChapter.chapter}`}</b>
                                         </Link>
+                                        <LockInfo chapter={continueChapter} />
 
                                         <CardActionIcon data-title="Mark as seen" left style={{ marginLeft: 'auto' }}>
                                             <ActionLink

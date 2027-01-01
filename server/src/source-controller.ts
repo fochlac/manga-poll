@@ -3,7 +3,7 @@ import { fetchSource } from './scheduler'
 import { getHosts, updateHosts } from './stats'
 import { addSource, getSources, removeSource, updateSource } from './source-storage'
 import { deleteUrlBySource } from './url-storage'
-import { deleteSourceFromLinks, markLinksWithSourceChanged } from './link-controller'
+import { deleteSourcesFromLinks, markLinksWithSourceChanged } from './link-storage'
 import { adminUrl } from './utils/authentication'
 import { checkForDuplicate } from './duplicates'
 import { normalizeAsuraMangaId, normalizeAsuraUrl } from './utils/parse'
@@ -168,7 +168,7 @@ export function sourceController (app) {
                 console.log(`Deleting source with id "${id}": ${JSON.stringify(sources[id])}`)
                 const success = removeSource(id)
                 deleteUrlBySource(id)
-                deleteSourceFromLinks(id)
+                deleteSourcesFromLinks([id])
 
                 updateHosts()
                 res.status(200).json({ valid: success, payload: id })

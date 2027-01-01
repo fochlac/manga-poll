@@ -4,14 +4,14 @@ import { ToggleSwitch } from '../atoms/ToggleSwitch'
 import { H6, SmallerText } from '../atoms/Typography'
 import { SupportedHosts } from '../molecules/SupportedHosts'
 import styled from 'styled-components'
-import { useEffect, useState } from 'preact/hooks'
-import { getLinkQuery } from '../../../common/settings'
+import { useState } from 'preact/hooks'
 import { Fragment } from 'preact'
 import { NotificationsToggle } from '../molecules/NotificationsToggle'
 import { Button, DestructiveButton } from '../atoms/Button'
 import { FlexColumn, FlexRow } from '../atoms/Layout'
 import { LinkingSection } from '../molecules/LinkingSection'
 import { Overlay } from '../molecules/Overlay'
+import { Alert } from '../atoms/Alert'
 import QrSvg from '@wojtekmaj/react-qr-svg'
 
 const LinkNumber = styled.p`
@@ -33,25 +33,31 @@ const StyledFlexColumn = styled(FlexColumn)`
 
 export function SettingsView ({ hideOverlay, isExtension }) {
     const dispatch = useDispatch()
-    const [showLinkWarning, setShowLinkWarning] = useState(false)
-    const [externalKey] = useState(getLinkQuery() || window.getMangaScoutLinkId?.())
-    const { settings, link } = useSelector(({ settings, link }) => ({ settings, link }))
-    useEffect(() => {
-        if (link?.key && externalKey && externalKey !== link.key) {
-            setShowLinkWarning(true)
-        }
-    }, [link?.key, externalKey])
+    const [error, setError] = useState('')
+    const { settings, link, externalKey } = useSelector(({ settings, link, externalKey }) => ({ settings, link, externalKey }))
+    const showLinkWarning = link?.key && externalKey && externalKey !== link.key
+    const formatKey = (key) => `${key.slice(0, 5)}-${key.slice(5, 10)}-${key.slice(10)}`
+    const run = (action, message) => () => {
+        setError('')
+        dispatch(...action).catch(() => setError(message))
+    }
 
     return (
         <Overlay showTopbar={!isExtension} visible={!hideOverlay} onClose={() => dispatch('overlay', '')} title="Settings">
+            {error && (
+                <Alert>
+                    <span>{error}</span>
+                </Alert>
+            )}
             {showLinkWarning && (
                 <div id="link-link-warning">
                     <span>
-                            You are already linked to "<span id="warn-current-link" />
-                            ". Do you want to switch to the link-number "<span id="warn-new-link" />
-                            "?
+                            You are already linked to "{formatKey(link.key)}". Do you want to switch to the
+                            link-number "{formatKey(externalKey)}"?
                     </span>
-                    <Button>Change Link-Number</Button>
+                    <Button onClick={run(['connectToLink', externalKey], 'Unable to change the link-number.')}>
+                        Change Link-Number
+                    </Button>
                 </div>
             )}
             <div>
@@ -74,7 +80,7 @@ export function SettingsView ({ hideOverlay, isExtension }) {
                             <FlexColumn>
                                 <LinkNumber linked={link?.key}>
                                     {link?.key
-                                        ? `${link.key.slice(0, 5)}-${link.key.slice(5, 10)}-${link.key.slice(10)}`
+                                        ? formatKey(link.key)
                                         : 'Unlinked'}
                                 </LinkNumber>
                                 {link?.key && (
@@ -128,7 +134,7 @@ export function SettingsView ({ hideOverlay, isExtension }) {
                             </SmallerText>
                             <FlexRow justify="space-evenly" style={{ padding: 8 }}>
                                 <DestructiveButton onClick={() => dispatch('reset')}>Reset</DestructiveButton>
-                                <DestructiveButton onClick={() => dispatch('resetAndDeleteAccount')}>Delete</DestructiveButton>
+                                <DestructiveButton onClick={run(['resetAndDeleteAccount'], 'Unable to delete the account, please try again later.')}>Delete</DestructiveButton>
                             </FlexRow>
                         </div>
                     </div>

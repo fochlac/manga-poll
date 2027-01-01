@@ -5,6 +5,7 @@
 - Main extension source: `src/extension/`
 - Shared client logic: `src/common/`
 - Server parsers and migrations: `server/src/`
+- Technical requirements and sync protocol: `docs/requirements.md`
 - Production extension build output: `dist/`
 
 ## Working guidance
@@ -27,6 +28,7 @@
   - chapter page progress detection / overlay behavior
 
 ## Validation
+- Run the tests: `npm test` (needs `npm i` in `./` and `./server`)
 - Check edited files for errors.
 - Build the extension after meaningful client changes.
 - If storage normalization changes, ensure old cached records are deduplicated after migration.

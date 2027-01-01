@@ -2,6 +2,7 @@ import styled from 'styled-components'
 import { formatTime } from '../../utils/time'
 import { FlexRow } from '../atoms/Layout'
 import { Link } from '../atoms/Link'
+import { LockInfo } from './LockInfo'
 
 const Time = styled.small`
     margin-left: 4px;
@@ -15,6 +16,7 @@ export function ChapterRowSimple ({ chapter }) {
             <Link newTab href={chapter.url}>
                 <b>{`Chapter ${chapter.chapter}`}</b>
             </Link>
+            <LockInfo chapter={chapter} />
             <Time>{formatTime(chapter.created)}</Time>
         </FlexRow>
     )

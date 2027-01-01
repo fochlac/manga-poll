@@ -1,23 +1,24 @@
 import fs from 'fs'
-import { resolve } from 'path'
 
+import { markLinksWithSourceChanged } from './link-storage'
 import { getSources, removeSource, updateSource } from './source-storage'
 import { deleteUrlBySource } from './url-storage'
+import { createWrite, getDbPath } from './utils/db'
 import { getHost } from './utils/parse'
 
-const duplicatesPath = resolve(__dirname, '../db/duplicates.json')
+const duplicatesPath = getDbPath('duplicates.json')
 
 let duplicates: Record<string, string> = {}
 try {
-    duplicates = JSON.parse(fs.readFileSync(duplicatesPath, { encoding: 'utf-8' }))
+    const stored = JSON.parse(fs.readFileSync(duplicatesPath, { encoding: 'utf-8' }))
+    // older versions stored the complete source instead of its id for some duplicates
+    duplicates = Object.fromEntries(Object.entries<any>(stored).map(([id, original]) => [id, original?.id || original]))
 }
 catch (e) {
     console.log(e)
 }
 
-function write () {
-    fs.writeFile(duplicatesPath, JSON.stringify(duplicates, null, 2), () => null)
-}
+const writeDuplicates = createWrite(duplicatesPath)
 
 export function findAndCleanDuplicates () {
     const sourceList = Object.values(getSources())
@@ -46,7 +47,7 @@ export function findAndCleanDuplicates () {
             }
             else {
                 result.duplicates.push({
-                    originalId: nameDuplicates[key2],
+                    originalId: nameDuplicates[key2].id,
                     duplicate: source
                 })
                 return result
@@ -91,13 +92,22 @@ export function findAndCleanDuplicates () {
 
     result.duplicates.forEach(({duplicate, originalId}) => {
         duplicates[duplicate.id] = originalId
+        markLinksWithSourceChanged(duplicate.id)
         removeSource(duplicate.id)
         deleteUrlBySource(duplicate.id)
     })
 
-    write()
+    if (result.duplicates.length) {
+        writeDuplicates(duplicates)
+    }
 }
 
-export function checkForDuplicate (id) {
-    return duplicates[id] || id
+export function checkForDuplicate (id: string): string {
+    // the original might have been replaced later as well
+    const visited = new Set<string>()
+    while (duplicates[id] && !visited.has(id)) {
+        visited.add(id)
+        id = duplicates[id]
+    }
+    return id
 }
