@@ -3,7 +3,6 @@ import { API } from '../../common/api'
 import { createSchedule } from '../../common/schedule'
 import { getLinkQuery } from '../../common/settings'
 import { createSync } from '../../common/sync'
-import { getMessagingToken } from '../utils/sw'
 import { routeList, URL_LIST, routes, IMPRESSUM } from '../constants/routes'
 
 export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
@@ -101,32 +100,6 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
 
                 db.settings.local.set({ ...settings, dark })
             },
-            async subscribeNotifications ({ get }, messagingToken) {
-                const settings = await db.settings.local.read()
-                const sourceKeyList = Object.keys(get().sources)
-
-                db.settings.local.set({
-                    ...settings,
-                    notifications: true
-                })
-                await api.Subscription.subscribe(
-                    sourceKeyList,
-                    messagingToken
-                )
-            },
-            async unsubscribeNotifications ({ get }, messagingToken) {
-                const settings = await db.settings.local.read()
-                const sourceKeyList = Object.keys(get().sources)
-
-                db.settings.local.set({
-                    ...settings,
-                    notifications: false
-                })
-                await api.Subscription.unsubscribe(
-                    sourceKeyList,
-                    messagingToken
-                )
-            },
             async followSource (_atom, source) {
                 await sync.follow(source)
             },
@@ -203,20 +176,11 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
     db.onChange(async (keys) => {
         const hasChanged = (...names) => names.some((name) => keys.includes(name))
 
-        if (hasChanged('hide', 'hidden')) {
-            navigator.serviceWorker?.controller?.postMessage('CLEAR_MESSAGES')
-        }
         if (hasChanged('hide', 'hidden', 'urls')) {
             atom.set({ urls: await db.urls.read() })
         }
         if (hasChanged('sources')) {
-            const sources = await db.sources.read()
-            atom.set({ sources: createSourceMap(sources) })
-
-            const settings = await db.settings.local.read()
-            if (settings.notifications) {
-                await api.Subscription.subscribe(sources.map(({ id }) => id), await getMessagingToken())
-            }
+            atom.set({ sources: createSourceMap(await db.sources.read()) })
         }
         if (hasChanged('maxOld')) {
             atom.set({ maxOld: await db.urls.getMaxOld() })

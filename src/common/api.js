@@ -46,10 +46,6 @@ export function API (baseUrl, db) {
         Source: {
             insert: (source) => requestPayload('POST', '/sources', source)
         },
-        Subscription: {
-            subscribe: (topics, key) => request('POST', '/subscriptions', { topics, key }),
-            unsubscribe: (topics, key) => request('DELETE', '/subscriptions', { topics, key })
-        },
         Link: {
             insert: (account) => request('POST', '/links', account),
             read: (key, changedSince) => request('GET', `/links/${key}${changedSince ? `?changedSince=${changedSince}` : ''}`),

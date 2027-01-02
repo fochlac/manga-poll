@@ -6,7 +6,6 @@ import { SupportedHosts } from '../molecules/SupportedHosts'
 import styled from 'styled-components'
 import { useState } from 'preact/hooks'
 import { Fragment } from 'preact'
-import { NotificationsToggle } from '../molecules/NotificationsToggle'
 import { Button, DestructiveButton } from '../atoms/Button'
 import { FlexColumn, FlexRow } from '../atoms/Layout'
 import { LinkingSection } from '../molecules/LinkingSection'
@@ -68,7 +67,6 @@ export function SettingsView ({ hideOverlay, isExtension }) {
                     label="Enable Dark Mode"
                 />
             </div>
-            {!isExtension && <NotificationsToggle />}
             <div class="linking">
                 <div>
                     <div class="link-id-block">
