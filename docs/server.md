@@ -118,7 +118,7 @@ The key has 15 digits and contains id and password: `pw[0..1] id[0..4] pw[2] id[
 
 1. Ids are stored on clients. The formats of source ids, chapter ids and keys can't change without a migration.
 2. Old source ids must work wherever a client can send one, so use `checkForDuplicate` for everything from `link.sources`.
-3. `created` of a stored chapter never changes, it decides whether the chapter is read.
+3. `created` of a stored chapter never changes, it decides whether the chapter is read. The only exception are bought chapters that become free.
 4. `lastModified` increases with every change of an account or of a source it follows.
 5. Asura addresses are normalized in the same way in `utils/parse.ts` and in the clients (`src/common`).
 
@@ -157,7 +157,7 @@ Accounts, sources, chapters and covers are never removed automatically.
 ## Scraping
 
 - Only sources of accounts that were active during the last 7 days are read. Runs never overlap, a run that is due during another one is skipped.
-- All hosts are read at the same time, with up to 3 requests each and 500 ms between their starts. Each request has a time limit of 15 seconds for the headers and again for the body. After 3 timeouts in a row, a host is skipped until the end of the run.
+- All hosts are read at the same time, with up to 3 requests each and 500 ms between their starts. Each request has a time limit of 30 seconds for the headers and again for the body. After 3 timeouts in a row, a host is skipped until the end of the run.
 - Errors of a page become warnings and never stop the other ones. The worker is stopped after an hour.
 - Chapters that disappear from a site stay stored. If address or lock of a chapter change, they are updated.
 - Title, address and `mangaId` of a source are updated from the page, if the parser can read them.

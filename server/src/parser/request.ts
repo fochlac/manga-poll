@@ -2,8 +2,8 @@ import fetch from 'node-fetch'
 import { publicAgent } from '../utils/network'
 import { pause } from '../utils/timing'
 
-// for the headers and again for the body
-const TIME_LIMIT = 15 * 1000
+// For the headers and again for the body. Parsing blocks the worker, so big pages take much longer than the site needs.
+const TIME_LIMIT = 30 * 1000
 // minimum time between the start of two requests to the same host
 const REQUEST_INTERVAL = 500
 // a host is skipped until the end of the run after this many timeouts in a row
