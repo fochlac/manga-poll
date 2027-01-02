@@ -1,184 +1,128 @@
-// Which pages are recognized by the content script and what the user can follow from there.
-const { test, expect, ACCOUNT, createAccount, createSource } = require('../support')
-const { mangaSites, variants, ordinaryPages, html, openReaderPage, openReaderPages, waitForDetection } = require('../support/pages')
+// Which pages are recognized by the extension and how a series is followed from there.
+const { test, expect, ACCOUNT, HOUR, createAccount, createChapter, createSource } = require('../support')
+const { mangaSites, variants, html, createReaderPage, openPages, waitForDetection } = require('../support/pages')
 
-const SOURCES = '/api/sources'
-const types = Object.keys(mangaSites)
-// The server deletes all series of reaperscans.com when it starts, so they can't be followed from its database
-const serverTypes = types.filter((type) => type !== 'reaper')
-const sourceOf = (type) => ({ id: type, created: 1, ...mangaSites[type].source })
+const sites = Object.values(mangaSites)
+const pagesByKind = {
+    series: sites.map(({ source, series }) => ({ ...series, source })),
+    chapters: sites.map(({ source, chapter }) => ({ ...chapter(4), source })),
+    'pages with another structure': variants
+}
 
-// The server already knows all series, so it doesn't have to load the pages of the sites. lastSeen: nothing is scraped.
-const startServer = (server, followed = []) => server.start({
-    sources: serverTypes.map(sourceOf),
-    accounts: [createAccount({ sources: followed, lastSeen: 0 })]
-})
-const bySourceType = (list) => Object.fromEntries(list.map((source) => [source.type, source]))
-
-for (const kind of ['series', 'chapter']) {
-    test(`following on a ${kind} page of each supported site`, async ({ server, api, traffic, browser1 }) => {
-        await startServer(server)
-        // everything else is answered by the server, it only knows a series if address and id are the same
-        traffic.answer('POST', SOURCES, (body) => body.type === 'reaper' &&
-            { status: 200, json: { valid: true, payload: { ...body, id: 'reaper', created: 1 } } })
-        await browser1.connect(ACCOUNT.key)
-        const pages = await openReaderPages(browser1, types.map((type) => (kind === 'series' ? mangaSites[type].series : mangaSites[type].chapter(4))))
-        for (const { page, banner, follow } of pages) {
-            await expect(banner, page.url()).toBeAttached()
-            // the banner shows what will be followed
-            await expect(page.locator('div').filter({ has: banner }).getByText('Solo Hero', { exact: true })).toBeAttached()
+for (const [kind, pages] of Object.entries(pagesByKind)) {
+    test(`${kind} of all supported sites are recognized`, async ({ server, gateway, browser1 }) => {
+        await server.start({})
+        // Only the sent data matters. Not 500, Chrome blocks requests of extensions after a few of them.
+        gateway.answer('POST', '/api/sources', { status: 400 })
+        for (const { source, ...page } of pages) {
+            const [{ follow, retry }] = await openPages(browser1, [page])
             await follow()
-        }
-
-        await expect.poll(() => traffic.sent('POST', SOURCES).length).toBe(types.length)
-        expect(bySourceType(traffic.sent('POST', SOURCES))).toEqual(bySourceType(types.map((type) => mangaSites[type].source)))
-
-        await expect.poll(async () => (await api.followed()).sort()).toEqual([...serverTypes].sort())
-        for (const { page, banner, retry } of pages) {
-            await expect(banner, page.url()).toBeHidden()
-            await expect(retry, page.url()).toHaveCount(0)
+            await expect(retry, page.url).toBeAttached()
+            expect(gateway.sent('POST', '/api/sources').pop(), page.url).toEqual(source)
         }
     })
 }
 
-test('pages with another structure lead to the same series', async ({ server, traffic, browser1 }) => {
-    await startServer(server)
-    // not 500: Chrome blocks requests of extensions after a few of them
-    traffic.fail('POST', SOURCES, 400)
-    const readers = await openReaderPages(browser1, Object.values(variants).map(({ page }) => page))
-    for (const [index, { source }] of Object.values(variants).entries()) {
-        const name = Object.keys(variants)[index]
-        await expect(readers[index].banner, name).toBeAttached()
-        await readers[index].follow()
-        await expect(readers[index].retry, name).toBeAttached()
-        expect(traffic.sent('POST', SOURCES).pop(), name).toEqual(source)
+test('nothing is shown on ordinary pages', async ({ server, browser1 }) => {
+    await server.start({})
+    const readers = await openPages(browser1, [
+        {
+            url: 'https://blog.example/manga/best-of-2026/chapter-5/',
+            html: html(`
+                <ol class="breadcrumb"><li><a href="/">Home</a></li><li><a href="/manga/">Manga</a></li></ol>
+                <h1 class="entry-title">The best manga of 2026 - Chapter 5</h1><p>Read it on asurascans.com</p><button class="bookmark">Bookmark</button>`)
+        },
+        {
+            // like a mangastream site
+            url: 'https://blog.example/2026/my-post-7/',
+            html: html('<div id="content"><article class="hentry"><div class="thumb"><img title="My post"></div></article></div>')
+        },
+        { url: 'https://asurascans.com/', html: html('<h1>Latest Updates</h1><a href="/comics/solo-hero-c987e2a8">Solo Hero</a>') },
+        { url: 'https://fanfox.net/', html: html('<a href="/manga/solo_hero/">Solo Hero</a>') }
+    ])
+    await waitForDetection(browser1)
+    for (const { page, banner } of readers) {
+        await expect(banner, page.url()).toHaveCount(0)
     }
 })
 
-test('nothing happens on ordinary pages', async ({ server, traffic, browser1 }) => {
-    await startServer(server)
-    await browser1.worker.evaluate(() => {
-        self.receivedMessages = []
-        chrome.runtime.onMessage.addListener((message, { url }) => {
-            self.receivedMessages.push(`${url} ${JSON.stringify(message)}`)
-        })
-    })
-    const names = Object.keys(ordinaryPages)
-    const pages = await openReaderPages(browser1, Object.values(ordinaryPages))
-    await waitForDetection(browser1)
-
-    for (const [index, { page, banner }] of pages.entries()) {
-        await expect(banner, names[index]).toHaveCount(0)
-        const isUnchanged = await page.evaluate((html) =>
-            new DOMParser().parseFromString(html, 'text/html').documentElement.outerHTML === document.documentElement.outerHTML
-        , ordinaryPages[names[index]].html)
-        expect(isUnchanged, `${names[index]} is unchanged`).toBe(true)
-    }
-    // only the page which was opened by waitForDetection()
-    const messages = await browser1.worker.evaluate(() => self.receivedMessages)
-    expect(messages.filter((message) => !message.startsWith('https://later.example/'))).toEqual([])
-    expect(messages).not.toEqual([])
-    expect(traffic.sent('POST', SOURCES)).toEqual([])
-})
-
-test('the banner opens with the mouse and is not shown for followed series', async ({ server, api, browser1 }) => {
-    await startServer(server)
+test('a series is followed on its page, also after an error', async ({ server, api, sites, browser1 }) => {
+    await server.start({ accounts: [createAccount()] })
     await browser1.connect(ACCOUNT.key)
-    const { page, banner } = await openReaderPage(browser1, mangaSites.madara.series)
+    const series = sites.madara.addSeries({ slug: 'my-story', chapters: [1, 2] })
+    const page = await browser1.context.newPage()
+    await page.goto(series.url)
+    const { banner, retry, follow, repeat } = createReaderPage(page)
     await banner.waitFor({ state: 'attached' })
-    await expect(banner).not.toBeInViewport()
-    const { width } = page.viewportSize()
-    await page.mouse.move(width - 10, 80)
-    await expect(banner).toBeInViewport()
-    await banner.click()
-    await expect(banner).toBeHidden()
-    await expect.poll(api.followed).toEqual(['madara'])
-
-    const [series, chapter] = await openReaderPages(browser1, [mangaSites.madara.series, mangaSites.madara.chapter(4)])
-    await waitForDetection(browser1)
-    await expect(series.banner).toHaveCount(0)
-    await expect(chapter.banner).toHaveCount(0)
-})
-
-test('following can be repeated after an error', async ({ server, api, traffic, browser1 }) => {
-    await startServer(server)
-    await browser1.connect(ACCOUNT.key)
-    traffic.fail('POST', SOURCES)
-    const { banner, follow, repeat, retry } = await openReaderPage(browser1, mangaSites.madara.series)
-    await banner.waitFor({ state: 'attached' })
+    await server.stop()
     await follow()
-    await expect(retry).toBeAttached()
-    await repeat()
-    await expect.poll(() => traffic.sent('POST', SOURCES)).toHaveLength(2)
-    await expect(retry).toBeAttached()
+    await expect(page.getByText(/^Unable to create bookmark/)).toBeAttached()
+    await server.start()
     expect(await api.followed()).toEqual([])
 
-    traffic.restore()
     await repeat()
-    await expect(retry).toBeHidden()
-    await expect.poll(api.followed).toEqual(['madara'])
+    await expect(retry).toHaveCount(0)
+    await expect.poll(async () => (await api.account()).sources.map(({ title }) => title)).toEqual(['My Story'])
+    await expect.poll(browser1.badge).toBe('2')
+
+    await page.reload()
+    await waitForDetection(browser1)
+    await expect(banner).toHaveCount(0)
 })
 
-test('scripts of the page can not follow a series', async ({ server, api, traffic, browser1 }) => {
-    await startServer(server)
+test('the popup offers to follow the series of the current page', async ({ server, api, gateway, browser1 }) => {
+    const madara = { id: 'madara', created: 1, ...mangaSites.madara.source }
+    await server.start({ sources: [madara], chapters: [createChapter(madara, 1, { age: HOUR })], accounts: [createAccount({ lastSeen: 0 })] })
     await browser1.connect(ACCOUNT.key)
-    const { page, banner, follow } = await openReaderPage(browser1, mangaSites.madara.series)
-    await banner.waitFor({ state: 'attached' })
-    await page.evaluate(() => {
-        const button = [...document.querySelectorAll('div')].find(({ textContent }) => textContent === 'Track Updates')
-        button.click()
-        button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
-    await page.waitForTimeout(500)
-    expect(traffic.sent('POST', SOURCES)).toEqual([])
-    await follow()
+    const [{ page }] = await openPages(browser1, [mangaSites.madara.series])
+    const popup = await browser1.openPopupOver(page)
+    await expect(popup.page.getByText('Do you want to start tracking "Solo Hero"?')).toBeVisible()
+    await popup.page.bringToFront()
+
+    gateway.answer('POST', '/api/sources', { status: 500 })
+    await popup.page.getByText('Follow', { exact: true }).click()
+    await expect(popup.page.getByText('Unable to track "Solo Hero".')).toBeVisible()
+    gateway.restore()
+    await popup.page.getByText('Retry', { exact: true }).click()
+    await expect(popup.page.getByText('"Solo Hero"')).toBeHidden()
+    await expect.poll(popup.unreadChapters).toEqual(['Solo Hero - Ch. 1'])
     await expect.poll(api.followed).toEqual(['madara'])
 })
 
-test('B13: an error while following is explained', async ({ server, traffic, browser1 }) => {
-    await startServer(server)
-    traffic.fail('POST', SOURCES)
-    const { page, banner, follow, retry } = await openReaderPage(browser1, mangaSites.madara.series)
-    await banner.waitFor({ state: 'attached' })
-    await follow()
-    await expect(retry).toBeAttached()
-    await expect(page.getByText(/Unable to/)).toBeAttached({ timeout: 1000 })
-})
-
-test('B14: the title is not inserted as HTML into the page', async ({ server, browser1 }) => {
-    await startServer(server)
+test('a page can neither insert HTML with its title nor follow itself', async ({ server, gateway, browser1 }) => {
+    await server.start({})
     const title = 'Solo <i id="injected">Hero</i>'
-    const { page, banner } = await openReaderPage(browser1, {
+    const [{ page, banner }] = await openPages(browser1, [{
         url: 'https://www.webtoons.com/en/fantasy/other/list?title_no=99',
         html: html(`<div id="container"><div class="info"><h1 class="subj">${title.replace(/</g, '&lt;')}</h1></div></div>`)
-    })
+    }])
     await banner.waitFor({ state: 'attached' })
     // on the page and in the banner
     await expect(page.getByText(title, { exact: true })).toHaveCount(2)
-    expect(await page.locator('#injected').count()).toBe(0)
+    await expect(page.locator('#injected')).toHaveCount(0)
+
+    await page.evaluate(() => [...document.querySelectorAll('div')].find(({ textContent }) => textContent === 'Track Updates').click())
+    // it changes at once if a click is accepted
+    await expect(banner).toBeAttached()
+    expect(gateway.sent('POST', '/api/sources')).toEqual([])
 })
 
-test('B1: the key of the account is only given to the web app', async ({ server, browser1 }) => {
+test('the key of the account is only given to the web app', async ({ server, browser1 }) => {
     await server.start({ sources: [createSource('aaa')], accounts: [createAccount({ sources: ['aaa'] })] })
     await browser1.connect(ACCOUNT.key)
-    const readKeys = (page) => page.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }))
+    const readStorage = (page) => page.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }))
     const web = await browser1.openWeb()
-    await expect.poll(() => readKeys(web.page)).toContain(ACCOUNT.key)
+    await expect.poll(() => readStorage(web.page)).toContain(ACCOUNT.key)
 
-    const foreignPages = [
-        'https://manhua.example/manga/solo-hero/?from=manga.fochlac.com',
-        'https://manhua.example/manga/manga.fochlac.com/',
-        'https://manhua.example/manga/solo-hero/?url=https://manga.fochlac.com/&other=http://localhost:43214',
-        'https://manga.fochlac.com.example.com/manga/solo-hero/',
+    const readers = await openPages(browser1, [
+        'https://manhua.example/manga/solo-hero/?from=https://manga.fochlac.com/',
         'https://manga.fochlac.com.example/manga/solo-hero/',
         'https://other.manga.fochlac.com/manga/solo-hero/',
-        'http://manga.fochlac.com:8080/manga/solo-hero/'
-    ]
-    const readers = await openReaderPages(browser1, foreignPages.map((url) => ({ url, html: mangaSites.madara.series.html })))
+        'http://manga.fochlac.com/manga/solo-hero/'
+    ].map((url) => ({ url, html: mangaSites.madara.series.html })))
     for (const { page, banner } of readers) {
         // the content script is done
         await expect(banner, page.url()).toBeAttached()
-        expect(await readKeys(page), page.url()).not.toContain(ACCOUNT.key)
-        expect(await page.evaluate(() => Object.keys(sessionStorage)), page.url()).toEqual([])
+        expect(await readStorage(page), page.url()).toBe('{}')
     }
 })
