@@ -41,7 +41,7 @@ test('a new chapter is shown', async ({ server, api, sites, browser1 }) => {
 | --- | --- | --- |
 | `server` | Start with data, stop, scrape, skip time, read the database. It has to be started by the test | `server.js`, `data.js` |
 | `api` | Requests like those of the clients | `api.js` |
-| `sites` | Manga sites which are read by the server | `sites/index.js` |
+| `sites` | Two manga sites which are read by the server, `madara` and `asura` | `sites/index.js` |
 | `browser1`, `openBrowser()` | Browser with the extension: popup, web app, badge, alarms | `browser.js`, `app-page.js` (UI) |
 | `gateway` | `sent()` returns what browsers have sent to the server, `answer()` replaces its answer | `gateway.js` |
 
@@ -56,5 +56,4 @@ test('a new chapter is shown', async ({ server, api, sites, browser1 }) => {
 ## How it works
 
 - **Network:** browsers and server send every request to `support/gateway.js`, the server because of `support/server-hook.js`. It answers as `https://manga.fochlac.com` or as a fixture site. Requests to other hosts and uncaught errors in the browser **make the test fail**.
-- **Time:** the clock of the server can be skipped, and its pauses between 1 and 10 seconds are shortened to 1 %, see `support/clock.js`.
-- **Scraper:** `scrape()` recognizes its start and end by the log messages in `support/server.js`.
+- **Time:** timers of the server from 20 seconds on, e.g. the scraper every 10 minutes, only run if a test skips time with `server.advance()` or `server.scrape()`.

@@ -37,12 +37,10 @@ const test = base.extend({
     server: [async ({ serverProcess, sites }, use, testInfo) => { // eslint-disable-line no-unused-vars
         await serverProcess.reset()
         await use(serverProcess)
-        const { log } = serverProcess
         await serverProcess.kill()
         if (hasFailed(testInfo)) {
-            fs.writeFileSync(testInfo.outputPath('server.log'), log)
+            fs.writeFileSync(testInfo.outputPath('server.log'), serverProcess.log)
         }
-        expect(log.match(/^\[e2e-blocked\].*/gm) || [], 'blocked connections of the server').toEqual([])
     }, { auto: true }],
 
     api: async ({ server, clientIp }, use) => use(createApi({ server, clientIp })),

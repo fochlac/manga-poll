@@ -1,9 +1,6 @@
 const { defineConfig } = require('@playwright/test')
 const paths = require('./support/paths')
 
-// inherited by the tested server, the gateway has the same certificate for all hosts
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
-
 module.exports = defineConfig({
     testDir: './specs',
     outputDir: paths.results,

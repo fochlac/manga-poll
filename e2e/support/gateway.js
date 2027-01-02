@@ -24,9 +24,6 @@ async function createGateway () {
     const gateway = {
         // browsers accept the certificate because of this hash
         spki: crypto.createHash('sha256').update(publicKey).digest('base64'),
-        // written by server.js with each start
-        serverPort: null,
-
         reset (values) {
             requests = []
             answers = []
