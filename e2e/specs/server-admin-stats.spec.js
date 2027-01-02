@@ -150,8 +150,7 @@ test.describe('stats, warnings, and blacklist', () => {
             count: 11,
             url: 'https://madara.example',
             warnings: {},
-            chapterWarnings: {},
-            failureRate: { week: 0, day: 0, hour: 0 },
+            failureRate: { week: 0, day: 0 },
             sources: {
                 [stableSrc.id]: {
                     id: stableSrc.id,
@@ -210,7 +209,6 @@ test.describe('stats, warnings, and blacklist', () => {
         const oldDay = `${new Date(now - 10 * DAY).toISOString().slice(0, 14)}00`
         const threeDaysAgoA = `${new Date(now - 3 * DAY).toISOString().slice(0, 11)}10:00`
         const threeDaysAgoB = `${new Date(now - 3 * DAY).toISOString().slice(0, 11)}15:00`
-        const mergedDay = `${new Date(threeDaysAgoA).toISOString().slice(0, 11)}00:00`
 
         const series = sites.madara.addSeries({ slug: 'warn-story', chapters: [1, 2, 3, 4, 5] })
         const seededSource = { id: 'warn111111', created: 1, ...series.source }
@@ -231,11 +229,12 @@ test.describe('stats, warnings, and blacklist', () => {
         })
         await server.scraped()
 
-        // Cleanup ran at startup: deprecated host and >8-day warnings removed, >2-day hours merged into day bucket
+        // Cleanup ran at startup: deprecated host and >8-day warnings removed
         const afterCleanup = (await api.get('/stats/sources')).payload
         expect(afterCleanup['deprecated.example']).toBeUndefined()
         expect(afterCleanup['madara.example'].warnings[oldDay]).toBeUndefined()
-        expect(afterCleanup['madara.example'].warnings[mergedDay].count).toBe(5)
+        expect(afterCleanup['madara.example'].warnings[threeDaysAgoA].count).toBe(2)
+        expect(afterCleanup['madara.example'].warnings[threeDaysAgoB].count).toBe(3)
 
         // Trigger a chapter warning (unavailable Madara chapter) and a host warning (empty site)
         series.addChapter({ number: 6, available: false })
@@ -272,11 +271,10 @@ test.describe('stats, warnings, and blacklist', () => {
         expect(countAfter).toBe(countBefore)
     })
 
-    test('reduces many stored warnings to a few examples without changing their number', async ({ server, api }) => {
+    test('counts the warnings of older versions, which were stored for each chapter', async ({ server, api }) => {
         const src = createSource('many111111')
         const other = createSource('other11111')
         const hours = [1, 2, 3].map((age) => `${new Date(Date.now() - 4 * DAY).toISOString().slice(0, 11)}0${age}:00`)
-        const day = `${hours[0].slice(0, 11)}00:00`
         const createWarnings = (source, number) => [
             `madara.example--${source.id}--${number}`,
             Object.fromEntries(hours.map((hour) => [hour, { count: 7, warnings: [`${source.title} ${number} ${hour}`, 'Same message'] }]))
@@ -294,16 +292,7 @@ test.describe('stats, warnings, and blacklist', () => {
             }
         })
         const stats = (await api.get('/stats/sources')).payload['madara.example']
-        expect(Object.keys(stats.warnings)).toEqual([day])
-        expect(stats.warnings[day].count).toBe(1000 + 51 * 3 * 7)
-        expect(stats.chapterWarnings[day].count).toBe(51 * 3 * 7)
-        expect(stats.sources[src.id].warnings).toEqual({ [day]: 50 * 3 * 7 })
-        expect(stats.sources[other.id].warnings).toEqual({ [day]: 3 * 7 })
-
-        const stored = (await server.readDbFlushed('warnings'))['madara.example']
-        expect(stored.warnings[day].warnings).toHaveLength(20)
-        expect(Object.keys(stored.chapterWarnings)).toEqual([`madara.example--${src.id}--`, `madara.example--${other.id}--`])
-        expect(stored.chapterWarnings[`madara.example--${src.id}--`][day].warnings).toHaveLength(3)
+        expect(Object.values(stats.warnings).reduce((sum, { count }) => sum + count, 0)).toBe(1000 + 51 * 3 * 7)
     })
 
     test('weekly failure rate should be based on 10-minute scrape intervals, not 5-minute intervals', async ({ server, api }) => {

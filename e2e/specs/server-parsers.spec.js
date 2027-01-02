@@ -170,7 +170,7 @@ test.describe('parsers', () => {
 
         await expect.poll(async () => (await api.account()).sources[0]).toMatchObject({
             description: 'A MangaDex adventure.',
-            imageUrl: expect.stringMatching(/^\/images\/img_.*\.jpg$/)
+            imageUrl: expect.stringMatching(/^\/images\/img_.*\.png$/)
         })
 
         // later runs only read the newest chapters

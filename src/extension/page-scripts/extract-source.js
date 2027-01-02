@@ -45,17 +45,6 @@ function readMangadex () {
     }
 }
 
-function readReaper () {
-    const [path, mangaId] = pathname.match(/^\/series\/([^/]+)/) || []
-    return {
-        type: 'reaper',
-        mangaId,
-        title: getText('main h2, main #content h1'),
-        url: path && origin + path,
-        chapter: findChapterNumber(getText('main .fixed h1'))
-    }
-}
-
 function readAsura () {
     // the site adds its current build to the id of each series
     const path = pathname.match(/^\/(?:series|comics)\/[^/]+/)?.[0].replace(/-[a-z0-9]{8}$/, '-')
@@ -153,7 +142,6 @@ const HOSTS = {
     'fanfox.net': readFanfox,
     'webtoons.com': readWebtoons,
     'mangadex.org': readMangadex,
-    'reaperscans.com': readReaper,
     'asuracomic.net': readAsura,
     'asurascans.com': readAsura
 }

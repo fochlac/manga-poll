@@ -302,7 +302,7 @@ test.describe('released extension endpoints', () => {
                 unstable: [{
                     name: 'madara.example',
                     url: 'https://madara.example',
-                    failureRate: { week: expect.any(Number), day: expect.any(Number), hour: expect.any(Number) }
+                    failureRate: { week: expect.any(Number), day: expect.any(Number) }
                 }]
             }
         })

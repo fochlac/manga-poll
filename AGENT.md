@@ -36,4 +36,4 @@
 ## Build
 - Install deps: `npm i`
 - Build extension: `npm run build`
-- Package build: `npm run build:package`
+- Build and zip all packages: `npm run package`

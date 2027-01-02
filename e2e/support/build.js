@@ -7,7 +7,7 @@ const paths = require('./paths')
 function buildClients () {
     const webpack = require('webpack')
     // the config that is used for releases
-    const rawConfig = require('../../webpack.config.package')
+    const rawConfig = require('../../webpack.config')
     const defaultDist = path.resolve(paths.root, 'dist')
     const withOutputPath = (cfg) => {
         const rel = cfg.output?.path ? path.relative(defaultDist, cfg.output.path) : ''

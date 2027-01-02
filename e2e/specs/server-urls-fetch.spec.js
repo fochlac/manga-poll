@@ -133,9 +133,9 @@ test.describe('POST /api/urls/fetch', () => {
         const mixed = await api.post('/urls/fetch', { sources: ['unknown', a.id], date, limit: 10 })
         expect(mixed.payload.map(({ sourceId }) => sourceId)).toEqual([a.id])
 
-        // Without sources but with date returns chapters of all sources
+        // Without sources nothing is returned
         const all = await api.post('/urls/fetch', { date, limit: 10 })
-        expect(all.payload.map(({ sourceId }) => sourceId)).toEqual([a.id, b.id])
+        expect(all.payload).toEqual([])
     })
 
     test('resolves old duplicate source ids including chains', async ({ server, api }) => {

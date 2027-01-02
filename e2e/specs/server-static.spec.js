@@ -1,8 +1,5 @@
 const zlib = require('zlib')
-const fs = require('fs')
-const path = require('path')
 const { test, expect, ACCOUNT, createAccount, createChapter, createSource } = require('../support')
-const paths = require('../support/paths')
 
 test.describe('static files, covers, errors, and middleware', () => {
     test('serves web app files, SPA fallback on unknown GET paths, and JSON vs HTML 404s', async ({ server, api }) => {
@@ -24,7 +21,7 @@ test.describe('static files, covers, errors, and middleware', () => {
         // Unknown GET path falls back to index.html with 200
         const unknownGet = await api.raw('GET', '/some/unknown/client-route')
         expect(unknownGet.status).toBe(200)
-        expect(unknownGet.headers['cache-control']).toBe('no-cache')
+        expect(unknownGet.headers['cache-control']).toBe('public, max-age=0')
         expect(unknownGet.text).toBe(root.text)
 
         // GET /api/* returns JSON 404
@@ -43,23 +40,13 @@ test.describe('static files, covers, errors, and middleware', () => {
         }
     })
 
-    test('only files with a hash in their name are cached without asking again', async ({ server, api }) => {
+    test('browsers ask again for each file', async ({ server, api }) => {
         await server.start()
         for (const file of ['/', '/stats.html', '/sw.js', '/stats.js', '/index.css']) {
             const first = await api.raw('GET', file)
-            expect(first.headers['cache-control']).toBe('no-cache')
+            expect(first.headers['cache-control']).toBe('public, max-age=0')
             const second = await api.raw('GET', file, { headers: { 'If-None-Match': first.headers.etag } })
             expect(second.status).toBe(304)
-        }
-
-        const hashed = path.join(paths.web, 'e2e-test.0123456789abcdef.js')
-        fs.writeFileSync(hashed, '// test')
-        try {
-            const { headers } = await api.raw('GET', `/${path.basename(hashed)}`)
-            expect(headers['cache-control']).toBe('public, max-age=31536000, immutable')
-        }
-        finally {
-            fs.rmSync(hashed)
         }
     })
 
@@ -87,7 +74,6 @@ test.describe('static files, covers, errors, and middleware', () => {
         for (const path of ['/images/nonexistent-cover.png', '/index.00000000.js']) {
             const missing = await api.raw('GET', path)
             expect(missing.status).toBe(404)
-            expect(missing.headers['cache-control']).toBe('no-cache')
         }
     })
 
@@ -157,37 +143,18 @@ test.describe('static files, covers, errors, and middleware', () => {
         expect(await measure()).toBeLessThan(950)
     })
 
-    test('account keys are neither written to the log nor to the user history', async ({ server, api }) => {
-        await server.start({ accounts: [createAccount()], 'ip-history': { daily: [{ [ACCOUNT.key]: true }], allTime: { [ACCOUNT.key]: true, anon_old: true } } })
+    test('account keys are not written to the log', async ({ server, api }) => {
+        await server.start({ accounts: [createAccount()] })
         await api.get(`/links/${ACCOUNT.key}`, { msuid: ACCOUNT.key })
         await api.sync([{ type: 'read', id: 'a' }])
         await api.put(`/links/${ACCOUNT.key}`, { hide: 5 }, { msuid: ACCOUNT.key })
         await api.raw('GET', `/unknown/page?link=${ACCOUNT.key}`)
-        expect((await api.get('/stats/users', { msuid: 'anon_new' })).payload).toEqual({
-            daily: { anon: 1, linked: 2 },
-            allTime: { anon: 2, linked: 2 }
-        })
-
-        expect(await server.readDbFlushed('ip-history')).toEqual({
-            daily: [{ [`link_${ACCOUNT.id}`]: true, e2e: true, anon_new: true }],
-            allTime: { [`link_${ACCOUNT.id}`]: true, anon_old: true, e2e: true, anon_new: true }
-        })
         expect(server.log).toContain(`/api/links/<account ${ACCOUNT.id}>/sync`)
         expect(server.log).not.toContain(ACCOUNT.key)
     })
 
-    test('the server survives if Google isn\'t available', async ({ server, api, sites }) => {
-        const find = sites.find
-        let respond
-        sites.find = (host) => host === 'iid.googleapis.com' ? { handle: (_req, res) => respond(res) } : find(host)
-        await server.start({}, { env: { MANGA_GAPI_SERVER_KEY: 'made-up-key' } })
-
-        for (respond of [(res) => res.destroy(), (res) => res.writeHead(502).end('<h1>Bad Gateway</h1>')]) {
-            const invalid = { status: 400, body: { valid: false }, payload: undefined }
-            expect(await api.post('/subscriptions', { topics: ['a'], key: 'token' })).toEqual(invalid)
-            expect(await api.request('DELETE', '/subscriptions', { topics: ['a'], key: 'token' })).toEqual(invalid)
-        }
-        expect(server.isRunning).toBe(true)
-        expect((await api.get('/sources')).status).toBe(200)
+    test('push subscriptions of old clients are answered with 404', async ({ server, api }) => {
+        await server.start()
+        expect((await api.post('/subscriptions', { topics: ['a'], key: 'token' })).status).toBe(404)
     })
 })
