@@ -256,6 +256,17 @@ export const getUrlKeysAfter = (date: number, sourceList?: string[]) => {
 
 export const getSortedUrlKeysForSource = (sourceId) => sourceIdMap[sourceId] || []
 
+export const hasChapters = (sourceId: string): boolean => getSortedUrlKeysForSource(sourceId).length > 0
+
+// all stored chapters of the passed sources, for the scraper
+export function getUrlsOfSources (sourceIds: string[]): Record<string, Url> {
+    const result: Record<string, Url> = {}
+    sourceIds.forEach((sourceId) => getSortedUrlKeysForSource(sourceId).forEach((key) => {
+        result[key] = urls[key]
+    }))
+    return result
+}
+
 export function deleteUrlBySource (sourceId) {
     Object.keys(urls).forEach((key) => {
         const url = urls[key]

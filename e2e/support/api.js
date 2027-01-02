@@ -6,8 +6,8 @@ const { ACCOUNT } = require('./data')
 const send = (url, { body, ...options }) => new Promise((resolve, reject) => {
     const request = http.request(url, { agent: false, ...options }, async (response) => {
         try {
-            const text = Buffer.concat(await response.toArray()).toString()
-            resolve({ status: response.statusCode, text })
+            const buffer = Buffer.concat(await response.toArray())
+            resolve({ status: response.statusCode, headers: response.headers, buffer, text: buffer.toString() })
         }
         catch (error) {
             reject(error)
@@ -18,20 +18,32 @@ const send = (url, { body, ...options }) => new Promise((resolve, reject) => {
 })
 
 function createApi ({ server, clientIp }) {
+    const parseBody = (text) => {
+        try {
+            return JSON.parse(text)
+        }
+        catch (e) {
+            return text
+        }
+    }
+
     async function request (method, path, body, headers) {
         const { status, text } = await send(`${server.url}/api${path}`, {
             method,
             body: body === undefined ? undefined : JSON.stringify(body),
             headers: { 'Content-Type': 'application/json', msuid: 'e2e', proxy_ip: clientIp, ...headers }
         })
-        let data
-        try {
-            data = JSON.parse(text)
-        }
-        catch (e) {
-            data = text
-        }
+        const data = parseBody(text)
         return { status, body: data, payload: data?.payload }
+    }
+
+    async function raw (method, fullPath, { body, headers = {} } = {}) {
+        const { status, headers: responseHeaders, buffer, text } = await send(`${server.url}${fullPath}`, {
+            method,
+            body,
+            headers: { proxy_ip: clientIp, ...headers }
+        })
+        return { status, headers: responseHeaders, buffer, text, body: parseBody(text) }
     }
 
     const api = {
@@ -39,6 +51,8 @@ function createApi ({ server, clientIp }) {
         post: (path, body, headers) => request('POST', path, body, headers),
         put: (path, body, headers) => request('PUT', path, body, headers),
         delete: (path, headers) => request('DELETE', path, undefined, headers),
+        raw,
+        adminHeaders: () => ({ authentication: server.adminPassword() }),
 
         // The stored account including its sources
         account: async (key = ACCOUNT.key) => (await api.get(`/links/${key}`)).payload,

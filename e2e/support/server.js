@@ -14,7 +14,7 @@ const SCRAPE_STARTED = /^Fetching new chapters\.\.\./gm
 const SCRAPE_FINISHED = /^(Fetching chapters took|Error fetching chapters:|Unexpected Error while (creating|updating) source)/gm
 
 const getFreePort = () => new Promise((resolve) => {
-    const server = net.createServer().listen(0, '127.0.0.1', () => {
+    const server = net.createServer().listen(0, '0.0.0.0', () => {
         const { port } = server.address()
         server.close(() => resolve(port))
     })
@@ -55,49 +55,59 @@ function createServer ({ folder, gateway }) {
             if (child) throw new Error('The server is already running.')
             if (data) server.writeDb(toDatabase(data))
 
-            const port = await getFreePort()
-            const start = log.length
-            child = spawn(process.execPath, [paths.serverEntry], {
-                cwd: paths.server,
-                stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-                env: {
-                    ...process.env,
-                    NODE_OPTIONS: `--require "${paths.hook.replace(/\\/g, '/')}"`,
-                    NODE_EXTRA_CA_CERTS: gateway.caFile,
-                    PORT: String(port),
-                    DB_PATH: dbFolder,
-                    // no browser is installed there, so the server can't start one which ignores the gateway
-                    PLAYWRIGHT_BROWSERS_PATH: path.join(paths.build, 'no-browsers'),
-                    MANGA_GAPI_SERVER_KEY: '',
-                    ENVM: '',
-                    E2E_CONTROL: '1',
-                    E2E_GATEWAY_PORT: String(gateway.port),
-                    E2E_PAUSE_FACTOR: String(pauseFactor),
-                    ...env
+            for (let attempt = 0; attempt < 3; attempt++) {
+                const port = await getFreePort()
+                const start = log.length
+                child = spawn(process.execPath, [paths.serverEntry], {
+                    cwd: paths.server,
+                    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+                    env: {
+                        ...process.env,
+                        NODE_OPTIONS: `--require "${paths.hook.replace(/\\/g, '/')}"`,
+                        NODE_EXTRA_CA_CERTS: gateway.caFile,
+                        PORT: String(port),
+                        DB_PATH: dbFolder,
+                        // no browser is installed there, so the server can't start one which ignores the gateway
+                        PLAYWRIGHT_BROWSERS_PATH: path.join(paths.build, 'no-browsers'),
+                        MANGA_GAPI_SERVER_KEY: '',
+                        ENVM: '',
+                        E2E_CONTROL: '1',
+                        E2E_GATEWAY_PORT: String(gateway.port),
+                        E2E_PAUSE_FACTOR: String(pauseFactor),
+                        ...env
+                    }
+                })
+                const current = child
+                const append = (chunk) => {
+                    log += chunk
                 }
-            })
-            const current = child
-            const append = (data) => {
-                log += data
-            }
-            current.stdout.on('data', append)
-            current.stderr.on('data', append)
-            current.on('message', ({ id }) => {
-                replies.get(id)?.()
-                replies.delete(id)
-            })
-            current.on('exit', (code) => {
-                append(`[e2e] Server stopped with code ${code}.\n`)
-                if (child === current) child = null
-            })
+                current.stdout.on('data', append)
+                current.stderr.on('data', append)
+                current.on('message', ({ id }) => {
+                    replies.get(id)?.()
+                    replies.delete(id)
+                })
+                current.on('exit', (code) => {
+                    append(`[e2e] Server stopped with code ${code}.\n`)
+                    if (child === current) child = null
+                })
 
-            await waitFor(() => {
-                if (!child) throw new Error(`The server didn't start:\n${log.slice(start)}`)
-                // the first run of the scraper starts immediately
-                return log.slice(start).includes('listening to') && log.slice(start).match(SCRAPE_STARTED)
-            }, () => `The server didn't start:\n${log.slice(start)}`)
-            server.url = `http://127.0.0.1:${port}`
-            gateway.serverPort = port
+                try {
+                    await waitFor(() => {
+                        if (!child) throw new Error(`The server didn't start:\n${log.slice(start)}`)
+                        // the first run of the scraper starts immediately
+                        return log.slice(start).includes('listening to') && log.slice(start).match(SCRAPE_STARTED)
+                    }, () => `The server didn't start:\n${log.slice(start)}`)
+                    server.url = `http://127.0.0.1:${port}`
+                    gateway.serverPort = port
+                    return
+                }
+                catch (error) {
+                    // Two parallel workers can race on the ephemeral port between getFreePort() and listen().
+                    if (attempt < 2 && log.slice(start).includes('EADDRINUSE')) continue
+                    throw error
+                }
+            }
         },
 
         // Like a deployment: the server gets the chance to store its data.
@@ -141,8 +151,29 @@ function createServer ({ folder, gateway }) {
             Object.entries(files).forEach(([name, data]) => fs.writeFileSync(path.join(dbFolder, `${name}.json`), JSON.stringify(data)))
         },
 
+        // Writes a raw file (e.g. "sources.json" or "sources.json.backup") into the database folder without clearing other files.
+        writeRawDb (filename, content) {
+            fs.writeFileSync(path.join(dbFolder, filename), content)
+        },
+
+        listDbFiles: () => fs.readdirSync(dbFolder),
+
         // Content of a file of the database, e.g. "links". The server writes changes after at most 500ms.
         readDb: (name) => JSON.parse(fs.readFileSync(path.join(dbFolder, `${name}.json`), 'utf8')),
+
+        // Stops the server first so pending delayed writes are flushed to disk, then reads the database file.
+        async readDbFlushed (name) {
+            await server.stop()
+            return server.readDb(name)
+        },
+
+        // Reads the admin password at runtime from the compiled server build without storing it in any test file.
+        adminPassword () {
+            const source = fs.readFileSync(path.join(paths.server, 'dist', 'utils', 'authentication.js'), 'utf8')
+            const match = /authentication\s*===\s*(['"])((?:\\.|(?!\1).)*)\1/.exec(source)
+            if (!match) throw new Error('Unable to read admin password from the server build.')
+            return match[2]
+        },
 
         async reset () {
             await server.kill()
