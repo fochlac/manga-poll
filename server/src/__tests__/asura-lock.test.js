@@ -7,8 +7,6 @@ import { Readable } from 'stream'
 
 // not hoisted by the transform, the modules have to be required afterwards
 jest.mock('node-fetch', () => jest.fn())
-// jest 26 doesn't pass it to the tests
-global.AbortController = require('vm').runInThisContext('AbortController')
 
 const HOUR = 60 * 60 * 1000
 const PATH = '/comics/some-story-c987e2a8'
@@ -43,7 +41,7 @@ const createPage = (numbers, props) => `
 async function scrape (chapters, props = JSON.stringify({ chapters: [1, chapters.map((entry) => [0, entry])] })) {
     const body = createPage(chapters.map(({ number }) => number[1]), props)
     fetch.mockResolvedValue(new Response(Readable.from([Buffer.from(body)])))
-    const [{ urls, oldUrls }] = await parser.fetchFrontPage([source], { [source.id]: storage.getUrlsOfSources([source.id]) })
+    const [{ urls, oldUrls }] = await parser([source], storage.getUrlsOfSources([source.id]))
     oldUrls.forEach((url) => storage.updateUrl(source, url))
     urls.forEach(storage.addUrl(source))
     return { added: urls.length, updated: oldUrls.length }

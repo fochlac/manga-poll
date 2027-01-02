@@ -9,19 +9,10 @@ export function normalizeAsuraUrl (url?: string) {
         return url
     }
 
-    let normalizedUrl = String(url).trim()
-        .replace(
-            /https?:\/\/(?:www\.)?(?:asura\.gg|nacm\.xyz|asuratoon\.com|asuracomics\.gg|asuracomic\.net|asurascans\.com)/i,
-            'https://asurascans.com'
-        )
+    return String(url).trim()
+        .replace(new RegExp(`https?://(www\\.)?(${ASURA_HOSTS.join('|')})`, 'i'), 'https://asurascans.com')
         .replace(/\/series\//i, '/comics/')
-
-    normalizedUrl = normalizedUrl.replace(
-        /(https?:\/\/asurascans\.com\/comics\/[^/?#]+)-([a-z0-9]{8})(?=(?:\/)?(?:[?#].*)?$)/i,
-        '$1-'
-    )
-
-    return normalizedUrl
+        .replace(/(https?:\/\/asurascans\.com\/comics\/[^/?#]+)-([a-z0-9]{8})(?=\/?([?#].*)?$)/i, '$1-')
 }
 
 export function normalizeAsuraMangaId (mangaId?: string) {
@@ -56,25 +47,20 @@ export function parseDate (text: string) {
     return isNaN(time) ? getStartOfDay() : time
 }
 
+const MINUTE = 60 * 1000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+// parts of the names, because the first letter can be upper case
+const UNITS = { econd: 1000, inut: MINUTE, hour: HOUR, day: DAY, week: 7 * DAY }
+
 export function parseNAgoDateString (dateString: string) {
     const amount = Number(dateString.match(/\d+/)?.[0])
     if (isNaN(amount)) {
         return getStartOfDay()
     }
-    if (dateString.includes('econd')) {
-        return Date.now() - amount * 1000
-    }
-    if (dateString.includes('inut')) {
-        return Date.now() - amount * 60 * 1000
-    }
-    if (dateString.includes('hour')) {
-        return Date.now() - amount * 60 * 60 * 1000
-    }
-    if (dateString.includes('day')) {
-        return Date.now() - amount * 24 * 60 * 60 * 1000
-    }
-    if (dateString.includes('week')) {
-        return Date.now() - amount * 7 * 24 * 60 * 60 * 1000
+    const unit = Object.keys(UNITS).find((name) => dateString.includes(name))
+    if (unit) {
+        return Date.now() - amount * UNITS[unit]
     }
     const date = new Date()
     if (dateString.includes('onth')) {
@@ -83,7 +69,6 @@ export function parseNAgoDateString (dateString: string) {
     if (dateString.includes('ear')) {
         return date.setFullYear(date.getFullYear() - amount)
     }
-
     return getStartOfDay()
 }
 
