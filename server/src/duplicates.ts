@@ -91,8 +91,9 @@ export function findAndCleanDuplicates () {
     })
 
     result.duplicates.forEach(({duplicate, originalId}) => {
-        duplicates[duplicate.id] = originalId
+        // before the new id is known, otherwise accounts with an even older id of this series aren't found
         markLinksWithSourceChanged(duplicate.id)
+        duplicates[duplicate.id] = originalId
         removeSource(duplicate.id)
         deleteUrlBySource(duplicate.id)
     })

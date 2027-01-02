@@ -95,7 +95,6 @@ export function createStatsEndpoints (app) {
 export function logWarning (key: string | number, message: string | number, limit?: number) {
     storeWarning(String(key), String(message), limit)
     resetStatsCache()
-    updateHosts()
 }
 
 // Combines the warnings of many sources, each message is only contained once per hour or day.
@@ -187,6 +186,7 @@ export function getStats (): Stats {
 
 export function resetStatsCache () {
     cache = null
+    updateHosts()
 }
 
 registerSourceChangeCallback(resetStatsCache)

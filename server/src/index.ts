@@ -51,7 +51,7 @@ app.get('/*', (_req, res) => {
     res.status(200).sendFile(resolve(webFolder, 'index.html'))
 })
 
-const port = !isNaN(Number(process.env.PORT)) ? Number(process.env.PORT) : 43214
+const port = Number(process.env.PORT) || 43214
 
 findAndCleanDuplicates()
 
