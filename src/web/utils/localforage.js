@@ -63,7 +63,8 @@ async function setItem (key, value) {
         const tx = db.transaction(STORE_NAME, 'readwrite')
         tx.objectStore(STORE_NAME).put(value, key)
         tx.oncomplete = () => resolve(value)
-        tx.onerror = () => reject(tx.error)
+        // also called after errors, and alone if the disk is full
+        tx.onabort = () => reject(tx.error)
     })
 }
 
@@ -73,7 +74,8 @@ async function removeItem (key) {
         const tx = db.transaction(STORE_NAME, 'readwrite')
         tx.objectStore(STORE_NAME).delete(key)
         tx.oncomplete = () => resolve()
-        tx.onerror = () => reject(tx.error)
+        // also called after errors, and alone if the disk is full
+        tx.onabort = () => reject(tx.error)
     })
 }
 
