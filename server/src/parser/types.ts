@@ -1,63 +1,28 @@
 // Used by the main process as well, so this file must not import anything heavy.
 
 // the types with a parser, see schedule-worker/scrape.ts
-export const SOURCE_TYPES = [
-    'asura',
-    'fanfox',
-    'flame',
-    'genkan',
-    'madara',
-    'mangadex',
-    'mangagalaxy',
-    'mangastream',
-    'webtoon'
-] as const
+const SOURCE_TYPES = ['asura', 'fanfox', 'flame', 'genkan', 'madara', 'mangadex', 'mangagalaxy', 'mangastream', 'webtoon']
 
-export type SourceType = typeof SOURCE_TYPES[number]
-
-export function checkSourceType (type: string): boolean {
-    return SOURCE_TYPES.includes(type as SourceType)
-}
-
-// [host or chapter id, message, limit]
-export type Warning = [string, string, number]
-
-export interface SourceInfo {
-    imageUrl?: string
-    description?: string
-    update?: Pick<Source, 'title' | 'url' | 'mangaId'>
-}
+export const checkSourceType = (type: string) => SOURCE_TYPES.includes(type)
 
 export interface ChapterResult {
+    sourceId: string
     // new chapters
     urls: Partial<Url>[]
     // known chapters with a new address or lock
     oldUrls?: Partial<Url>[]
-    sourceInfo?: SourceInfo
-    warnings?: Warning[]
+    // [host or chapter id, message]
+    warnings?: [string, string][]
+    // current values of the site
+    update?: Pick<Source, 'title' | 'url' | 'mangaId'>
+    imageUrl?: string
+    description?: string
 }
 
-export interface SourceResult extends ChapterResult {
-    source: Source
-}
-
-export interface ScrapeOptions {
-    // read complete lists, even if the newest chapters are already known
-    readAll?: boolean
-    // start Chromium for pages behind Cloudflare
-    allowBrowser?: boolean
-}
-
-// stored chapters of one source by id
+// by id, of all sources
 export type StoredChapters = Record<string, Url>
 
-export interface SeriesParser {
-    fetchSeries: (source: Source, stored: StoredChapters, options: ScrapeOptions) => Promise<ChapterResult>
-}
+export type SeriesParser = (source: Source, stored: StoredChapters) => Promise<ChapterResult>
 
-export interface FrontPageParser {
-    // stored: chapters by source id
-    fetchFrontPage: (sources: Source[], stored: Record<string, StoredChapters>) => Promise<SourceResult[]>
-}
-
-export type Parser = SeriesParser | FrontPageParser
+// allowBrowser: start Chromium for pages behind Cloudflare
+export type FrontPageParser = (sources: Source[], stored: StoredChapters, allowBrowser: boolean) => Promise<ChapterResult[]>

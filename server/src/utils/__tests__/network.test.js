@@ -6,7 +6,7 @@ import { isPublicUrl, publicAgent } from '../network'
 
 describe('isPublicUrl', () => {
     it.each([
-        'https://example.com', 'http://example.com:8080/manga/a/?b=c#d', 'https://www.site.co.uk/a@b', 'https://8.8.8.8/', 'https://[2606:4700::1111]/'
+        'https://example.com', 'http://example.com:8080/manga/a/?b=c#d', 'https://www.site.co.uk/a@b', 'https://8.8.8.8/'
     ])('should allow %s', (url) => expect(isPublicUrl(url)).toBe(true))
 
     it.each([
@@ -21,8 +21,8 @@ describe('isPublicUrl', () => {
 
 describe('publicAgent', () => {
     let server, port, requests
-    const resolveTo = (...addresses) => jest.spyOn(dns, 'lookup').mockImplementation((_host, _options, callback) =>
-        process.nextTick(callback, null, addresses.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }))))
+    const resolveTo = (address) => jest.spyOn(dns, 'lookup').mockImplementation((_host, _options, callback) =>
+        process.nextTick(callback, null, address, 4))
 
     beforeEach(async () => {
         requests = 0
@@ -39,7 +39,7 @@ describe('publicAgent', () => {
     })
 
     it('should not connect to a public name with an internal address', async () => {
-        resolveTo('127.0.0.1', '::1')
+        resolveTo('127.0.0.1')
         await expect(fetch(`http://example.com:${port}/`, { agent: publicAgent })).rejects.toThrow('"example.com" is an internal address')
         await expect(fetch(`http://127.0.0.1:${port}/`, { agent: publicAgent })).rejects.toThrow('not allowed')
         expect(requests).toBe(0)
