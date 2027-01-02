@@ -4,84 +4,41 @@ import { createDB } from '../common/db'
 const DATABASE = 'localforage'
 const STORE = 'keyvaluepairs'
 
-// informs all other tabs about changes
-const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('manga-scout-storage')
-const listeners = []
-let connection = null
+// Informs all tabs about changes. A channel doesn't receive its own messages, so this tab needs two of them.
+const CHANNEL = 'manga-scout-storage'
+const sender = new BroadcastChannel(CHANNEL)
+const receiver = new BroadcastChannel(CHANNEL)
 
-function notify (keys) {
-    channel?.postMessage(keys)
-    listeners.forEach((callback) => callback(keys))
-}
+const database = new Promise((resolve, reject) => {
+    const request = indexedDB.open(DATABASE)
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE)
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+})
 
-function open (version) {
-    return new Promise((resolve, reject) => {
-        const request = indexedDB.open(DATABASE, version)
-        request.onupgradeneeded = () => {
-            if (!request.result.objectStoreNames.contains(STORE)) {
-                request.result.createObjectStore(STORE)
-            }
-        }
-        request.onerror = () => reject(request.error)
-        request.onsuccess = () => {
-            const database = request.result
-            const reset = () => {
-                connection = null
-            }
-            // another tab deletes or upgrades the database, it's opened again with the next access
-            database.onversionchange = () => {
-                database.close()
-                reset()
-            }
-            database.onclose = reset
-            if (database.objectStoreNames.contains(STORE)) {
-                return resolve(database)
-            }
-            database.close()
-            resolve(open(database.version + 1))
-        }
-    })
-}
-
-function connect () {
-    if (!connection) {
-        connection = open()
-        connection.catch(() => {
-            connection = null
-        })
-    }
-    return connection
-}
-
-// Everything happens in one transaction, so other tabs never see a part of a change. fn returns the requests by name.
+// Everything happens in one transaction, so other tabs never see a part of a change.
 async function transaction (mode, fn) {
-    const database = await connect()
-    return new Promise((resolve, reject) => {
-        const access = database.transaction(STORE, mode)
-        const requests = fn(access.objectStore(STORE))
-        access.oncomplete = () => resolve(Object.fromEntries(Object.entries(requests).map(([key, { result }]) => [key, result])))
-        access.onerror = access.onabort = () => reject(access.error)
+    const access = (await database).transaction(STORE, mode)
+    const result = fn(access.objectStore(STORE))
+    await new Promise((resolve, reject) => {
+        access.oncomplete = resolve
+        access.onabort = () => reject(access.error)
     })
+    return result
 }
 
-const forEachKey = (keys, fn) => Object.fromEntries(keys.map((key) => [key, fn(key)]))
+async function change (keys, fn) {
+    await transaction('readwrite', (store) => keys.forEach((key) => fn(store, key)))
+    sender.postMessage(keys)
+}
 
 export const db = createDB({
     async read (_namespace, defaults) {
-        const values = await transaction('readonly', (store) => forEachKey(Object.keys(defaults), (key) => store.get(key)))
-        return forEachKey(Object.keys(defaults), (key) => values[key] ?? defaults[key])
+        const keys = Object.keys(defaults)
+        const requests = await transaction('readonly', (store) => keys.map((key) => store.get(key)))
+        return Object.fromEntries(keys.map((key, index) => [key, requests[index].result ?? defaults[key]]))
     },
-    async write (_namespace, values) {
-        const keys = Object.keys(values)
-        await transaction('readwrite', (store) => forEachKey(keys, (key) => store.put(values[key], key)))
-        notify(keys)
-    },
-    async remove (_namespace, keys) {
-        await transaction('readwrite', (store) => forEachKey(keys, (key) => store.delete(key)))
-        notify(keys)
-    },
-    addListener (callback) {
-        listeners.push(callback)
-        channel?.addEventListener('message', ({ data }) => callback(data))
-    }
+    write: (_namespace, values) => change(Object.keys(values), (store, key) => store.put(values[key], key)),
+    remove: (_namespace, keys) => change(keys, (store, key) => store.delete(key)),
+    addListener: (callback) => receiver.addEventListener('message', ({ data }) => callback(data))
 })

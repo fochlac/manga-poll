@@ -16,7 +16,7 @@ jobs:
             - ~/.npm
       - run:
           name: Build and package extension
-          command: npm run build:package && node zip-files.js
+          command: npm run package
       - store_artifacts:
           path: dist/extension_chrome.zip
       - persist_to_workspace:

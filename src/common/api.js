@@ -2,38 +2,24 @@ const TIMEOUT = 30 * 1000
 
 export function API (baseUrl, db) {
     async function request (method, path, body) {
-        const controller = new AbortController()
-        const timeout = setTimeout(() => controller.abort(), TIMEOUT)
-        try {
-            const response = await fetch(`${baseUrl}/api${path}`, {
-                method,
-                body: body && JSON.stringify(body),
-                signal: controller.signal,
-                headers: {
-                    msuid: await db.settings.uid.read(),
-                    Accept: 'application/json',
-                    'Content-Type': 'application/json'
-                }
-            })
-            const { status } = response
-            if (status === 204 || status === 304) {
-                return { valid: true, payload: null, status }
+        const response = await fetch(`${baseUrl}/api${path}`, {
+            method,
+            body: body && JSON.stringify(body),
+            // missing in Safari 15
+            signal: AbortSignal.timeout?.(TIMEOUT),
+            headers: {
+                msuid: await db.getUserId(),
+                Accept: 'application/json',
+                'Content-Type': 'application/json'
             }
-            const data = await response.json().catch(() => ({ valid: false, reason: status === 404 ? 'unsupported' : undefined }))
-            return { ...data, status }
-        }
-        catch (error) {
-            return { valid: false, error }
-        }
-        finally {
-            clearTimeout(timeout)
-        }
+        })
+        return response.status === 204 ? { valid: true } : response.json()
     }
 
-    async function requestPayload (...args) {
-        const { valid, payload, status, error } = await request(...args)
-        if (!valid || !payload) {
-            throw error || new Error(`Request to "${args[1]}" failed with status ${status}.`)
+    async function requestPayload (method, path, body) {
+        const { valid, payload } = await request(method, path, body)
+        if (!valid) {
+            throw new Error(`Request to "${path}" failed.`)
         }
         return payload
     }
@@ -47,14 +33,14 @@ export function API (baseUrl, db) {
             insert: (source) => requestPayload('POST', '/sources', source)
         },
         Link: {
-            insert: (account) => request('POST', '/links', account),
-            read: (key, changedSince) => request('GET', `/links/${key}${changedSince ? `?changedSince=${changedSince}` : ''}`),
-            update: (key, account) => request('PUT', `/links/${key}`, account),
+            insert: (account) => requestPayload('POST', '/links', account),
+            read: (key) => requestPayload('GET', `/links/${key}`),
+            update: (key, account) => requestPayload('PUT', `/links/${key}`, account),
             sync: (key, changes) => request('POST', `/links/${key}/sync`, changes),
-            delete: (key) => request('DELETE', `/links/${key}`)
+            delete: (key) => requestPayload('DELETE', `/links/${key}`)
         },
         Hosts: {
-            read: () => request('GET', '/sources/hosts')
+            read: () => requestPayload('GET', '/sources/hosts')
         }
     }
 }

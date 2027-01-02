@@ -36,17 +36,5 @@
     },
     "default_title": "No new chapters available.",
     "default_popup": "popup.html"
-  },
-  "web_accessible_resources": [
-    {
-      "resources": [
-        "images/*",
-        "fonts/*",
-        "icons/*"
-      ],
-      "extension_ids": [
-        "fdmboijadaabmpkdfikffbgpmibholfo"
-      ]
-    }
-  ]
+  }
 }
