@@ -17,8 +17,4 @@ export const FlexColumn = styled.div`
     justify-content: ${({ justify = 'space-between' }) => justify};
     align-items: ${({ align = 'center' }) => align};
     width: 100%;
-
-    @media (max-width: ${(props) => props.flip || 0}px) {
-        flex-direction: row;
-    }
 `

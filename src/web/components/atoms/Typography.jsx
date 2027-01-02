@@ -1,14 +1,5 @@
 import styled from 'styled-components'
 
-export const DefaultText = styled.p`
-    margin: 0px;
-    font-weight: 400;
-    font-size: 14px;
-    line-height: 16px;
-    letter-spacing: 0.01071em;
-    color: var(--font);
-`
-
 export const SmallerText = styled.p`
     font-size: 0.95rem;
     line-height: 1.1rem;

@@ -26,25 +26,24 @@ const CoverImage = styled.img`
     margin-top: -80px;
 `
 
-export const Cover = ({children}) => {
-    const isLoading = useSelector((state) => state.isLoading)
-    const [show, setShow] = useState(false)
+// Most of the time the data is there before anyone notices the logo
+const LoadingScreen = () => {
+    const [showLogo, setShowLogo] = useState(false)
     useEffect(() => {
-        if (isLoading) {
-            const timer = setTimeout(() => setShow(true), 300)
-            return () => clearTimeout(timer)
-        }
+        const timer = setTimeout(() => setShowLogo(true), 300)
+        return () => clearTimeout(timer)
+    }, [])
 
-        setShow(false)
-    }, [isLoading])
-    if (!isLoading) return children
-
-    return <CoverSheet>
-        {show && (
-            <Fragment>
-                <CoverImage src="/icons/manga-163-half.png" />
-                <H5>Manga-Scout</H5>
-            </Fragment>
-        )}
-    </CoverSheet>
+    return (
+        <CoverSheet>
+            {showLogo && (
+                <Fragment>
+                    <CoverImage src="/icons/manga-163-half.png" />
+                    <H5>Manga-Scout</H5>
+                </Fragment>
+            )}
+        </CoverSheet>
+    )
 }
+
+export const Cover = ({ children }) => useSelector((state) => state.isLoading) ? <LoadingScreen /> : children

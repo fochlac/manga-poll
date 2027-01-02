@@ -27,38 +27,28 @@ export const DialogBox = styled.aside`
     max-width: 90vw;
     overflow: hidden;
     max-height: 90vh;
-    box-shadow: 0px 3px 2px -1px rgb(0 0 0 / 20%), 0px 1px 2px 1px rgb(0 0 0 / 14%), 0px 1px 4px 1px rgb(0 0 0 / 12%); ;
+    box-shadow: 0px 3px 2px -1px rgb(0 0 0 / 20%), 0px 1px 2px 1px rgb(0 0 0 / 14%), 0px 1px 4px 1px rgb(0 0 0 / 12%);
 `
 
-export const DialogTitle = styled.h5`
-    font-size: 18px;
-    font-weight: 500;
-    margin: 0;
-    padding: 0;
-    display: inline-block;
-    text-overflow: ellipsis;
-    overflow: hidden;
-    white-space: nowrap;
-    cursor: default;
-    margin-left: 16px;
-    margin-top: 8px;
-`
 export const DialogHead = styled.header`
     width: 100%;
     height: 32px;
     flex-shrink: 0;
     display: flex;
-    justify-content: space-between;
+    justify-content: flex-end;
     align-items: center;
     margin-bottom: 16px;
     z-index: 1;
 `
 export const DialogBody = styled.main`
+    display: flex;
+    flex-direction: column;
     width: calc(100% - 16px);
-    margin: 0 8px 8px;
+    height: 100%;
+    margin: -32px 8px 8px;
     padding: 0 8px 8px;
     box-sizing: border-box;
-    overflow-y: auto;
+    overflow: hidden;
 `
 export const DialogCloseIcon = styled.nav`
     height: 32px;

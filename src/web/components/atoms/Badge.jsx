@@ -4,7 +4,7 @@ export const Badge = styled.span`
     position: relative;
 
     &::before {
-        content: ${({ value }) => (['string', 'number'].includes(typeof value) ? `'${value}'` : null)};
+        content: ${({ value }) => value ? `'${value}'` : 'none'};
         position: absolute;
         bottom: ${({small}) => small ? 3 : 6}px;
         right: -2px;

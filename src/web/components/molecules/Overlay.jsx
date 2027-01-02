@@ -3,7 +3,8 @@ import styled, { css, keyframes } from 'styled-components'
 import { preventDefault } from '../../utils/events'
 import { FlexColumn, FlexRow } from '../atoms/Layout'
 import { Backdrop } from '../atoms/Modal'
-import { OVERLAY_HIDE_TIMEOUT } from './Router'
+
+export const OVERLAY_HIDE_TIMEOUT = 200
 
 const fadeIn = keyframes`
 from {
@@ -27,7 +28,7 @@ const showAnimation = css`
     animation: ${fadeIn} 0.2s ease-out forwards;
 `
 const hideAnimation = css`
-    animation: ${fadeOut} ${() => `${OVERLAY_HIDE_TIMEOUT}s`} ease-out forwards;
+    animation: ${fadeOut} ${OVERLAY_HIDE_TIMEOUT}ms ease-out forwards;
 `
 
 const OverlayBody = styled(FlexColumn)`
@@ -40,8 +41,7 @@ const OverlayBody = styled(FlexColumn)`
     width: calc(90% - max(calc((100vw - 800px) / 1.5), 8px));
     right: 0;
     box-sizing: border-box;
-    ${({ hideOverlay, instantVisible, instantHidden }) =>
-        hideOverlay ? !instantHidden && hideAnimation : !instantVisible && showAnimation}
+    ${({ hideOverlay }) => hideOverlay ? hideAnimation : showAnimation}
     cursor: default;
     padding-top: 0;
 
@@ -103,21 +103,19 @@ const Close = styled.div`
     }
 `
 
-export function Overlay ({ visible, children, onClose, title, instantVisible, instantHidden, showTopbar, ...props }) {
+export function Overlay ({ visible, children, onClose, title, showTopbar }) {
     return (
         <Backdrop style={{ zIndex: 1000 }} visible={visible} onClick={onClose} showTopbar={showTopbar}>
             <OverlayBody
                 align="stretch"
                 hideOverlay={!visible}
                 onClick={preventDefault()}
-                instantVisible={instantVisible}
-                instantHidden={instantHidden}
             >
-                {typeof title === 'string' && <OverlayTitle as="h4">
+                <OverlayTitle as="h4">
                     {title}
                     <Close onMouseDown={onClose}><X size={24} /></Close>
-                </OverlayTitle>}
-                <OverlayContent align="stretch" {...props}>
+                </OverlayTitle>
+                <OverlayContent align="stretch">
                     {children}
                 </OverlayContent>
             </OverlayBody>

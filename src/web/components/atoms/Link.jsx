@@ -4,43 +4,25 @@ import { stopPropagation } from '../../utils/events'
 const LinkRaw = styled.a`
     text-decoration: none;
     cursor: pointer;
-    color: ${({ theme }) => theme.linkColor};
+    color: var(--link);
 
     &:hover {
-        color: ${({ theme }) => theme.linkColorHover};
+        color: var(--link-hover);
     }
     &:active {
-        color: ${({ theme }) => theme.linkColorActive};
+        color: var(--link-active);
     }
     &:visited {
-        color: ${({ theme, hideVisit }) => (hideVisit ? theme.linkColor : theme.linkColorVisited)};
+        color: var(--link-visited);
     }
     &:visited:hover {
-        color: ${({ theme, hideVisit }) => (hideVisit ? theme.linkColorHover : theme.linkColorVisitedHover)};
+        color: var(--link-visited-hover);
     }
     &:visited:active {
-        color: ${({ theme, hideVisit }) => (hideVisit ? theme.linkColorActive : theme.linkColorVisitedActive)};
+        color: var(--link-visited-active);
     }
 `
 
-LinkRaw.defaultProps = {
-    theme: {
-        linkColor: 'var(--link)',
-        linkColorHover: 'var(--link-hover)',
-        linkColorActive: 'var(--link-active)',
-        linkColorVisited: 'var(--link-visited)',
-        linkColorVisitedHover: 'var(--link-visited-hover)',
-        linkColorVisitedActive: 'var(--link-visited-active)'
-    }
-}
-
-export const Link = ({ newTab, target, rel, ...props }) => {
-    return (
-        <LinkRaw
-            {...props}
-            target={newTab ? '_blank' : target}
-            rel={newTab ? 'noreferrer' : rel}
-            onClick={stopPropagation(props.onClick)}
-        />
-    )
-}
+export const Link = ({ newTab, onClick, ...props }) => (
+    <LinkRaw {...props} {...newTab && { target: '_blank', rel: 'noreferrer' }} onClick={stopPropagation(onClick)} />
+)

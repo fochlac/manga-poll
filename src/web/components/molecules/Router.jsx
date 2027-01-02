@@ -1,59 +1,34 @@
 import { Fragment } from 'preact'
-import { memo } from 'preact/compat'
 import { useEffect, useState } from 'preact/hooks'
-import { BOOKMARKS, IMPRESSUM, SETTINGS, URL_LIST } from '../../constants/routes'
+import { BOOKMARKS, IMPRESSUM, SETTINGS } from '../../constants/routes'
 import { useSelector } from '../../utils/atom'
 import { Impressum } from '../views/Impressum'
 import { MangaFeed } from '../views/MangaFeed'
 import { MangaList } from '../views/MangaList'
 import { SettingsView } from '../views/Settings'
+import { OVERLAY_HIDE_TIMEOUT } from './Overlay'
 
-export const OVERLAY_HIDE_TIMEOUT = 0.2
+function RouteView ({ isExtension }) {
+    const routeKey = useSelector((state) => state.route.key)
 
-export function useOverlayDelay (fn, dependencies) {
-    useEffect(() => {
-        const timer = setTimeout(() => fn(), OVERLAY_HIDE_TIMEOUT)
-        return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, dependencies)
+    return routeKey === BOOKMARKS ? <MangaList isExtension={isExtension} /> : <MangaFeed />
 }
 
-const RouteView = memo(({ isExtension }) => {
-    const routeKey = useSelector((state) => state.route?.key)
-
-    switch (routeKey) {
-    case URL_LIST:
-        return <MangaFeed />
-    case BOOKMARKS:
-        return <MangaList small={isExtension} isExtension={isExtension} />
-    default:
-        return <MangaFeed />
-    }
-})
-
 function OverlayView ({ isExtension }) {
-    const overlayId = useSelector((state) => state.route?.overlay || null)
-    const [hideOverlay, setHideOverlay] = useState(false)
-    const [visibleOverlay, setVisibleOverlay] = useState(overlayId)
+    const overlay = useSelector((state) => state.route.overlay)
+    const [lastOverlay, setLastOverlay] = useState(overlay)
 
+    // the closed overlay stays until its animation has ended
     useEffect(() => {
-        if (overlayId === visibleOverlay) return
-        if (visibleOverlay) {
-            setHideOverlay(true)
-            const timer = setTimeout(() => {
-                setHideOverlay(false)
-                setVisibleOverlay(overlayId)
-            }, OVERLAY_HIDE_TIMEOUT * 1000)
-            return () => clearTimeout(timer)
-        }
-        setVisibleOverlay(overlayId)
-    }, [overlayId, visibleOverlay])
+        const timer = setTimeout(() => setLastOverlay(overlay), overlay ? 0 : OVERLAY_HIDE_TIMEOUT)
+        return () => clearTimeout(timer)
+    }, [overlay])
 
-    switch (visibleOverlay) {
+    switch (overlay || lastOverlay) {
     case SETTINGS:
-        return <SettingsView isExtension={isExtension} hideOverlay={hideOverlay} />
+        return <SettingsView isExtension={isExtension} hideOverlay={!overlay} />
     case IMPRESSUM:
-        return <Impressum hideOverlay={hideOverlay} />
+        return <Impressum hideOverlay={!overlay} />
     default:
         return null
     }

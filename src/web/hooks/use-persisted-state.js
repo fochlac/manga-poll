@@ -1,12 +1,10 @@
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useState } from 'preact/hooks'
 
-export function usePersistedState (uniqueId, defaultValue) {
-    const key = useRef(`persisted-state_${uniqueId}`)
-    const [value, setter] = useState(() => localStorage.getItem(key.current) ?? defaultValue)
+export function usePersistedState (name, defaultValue) {
+    const key = `persisted-state_${name}`
+    const [value, setValue] = useState(() => localStorage.getItem(key) ?? defaultValue)
 
-    useEffect(() => {
-        localStorage.setItem(key.current, value)
-    }, [value])
+    useEffect(() => localStorage.setItem(key, value), [key, value])
 
-    return [value, setter]
+    return [value, setValue]
 }

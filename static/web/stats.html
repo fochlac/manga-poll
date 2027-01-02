@@ -2,7 +2,6 @@
 <html lang="en">
     <head>
         <meta charset="UTF-8">
-        <meta http-equiv="X-UA-Compatible" content="IE=edge">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>Manga Scout - Monitoring</title>
         <meta name="Description" content="Manga Scout is a web app to keep track of manga/manhua chapter updates across multiple webpages and will notify you, if a new chapter is available.">
@@ -23,7 +22,6 @@
         >
         <link rel="manifest" href="/site.webmanifest">
         <link rel="mask-icon" href="/safari-pinned-tab.svg" color="#5bbad5">
-        <meta name="msapplication-TileColor" content="#da532c">
         <meta name="theme-color" content="#ffffff">
     </head>
     <body>
@@ -32,76 +30,50 @@
             <span id="active-users"></span>
         </h3>
         <div id="stats"></div>
-        <div id="warnings-dialog">
-            <div class="warnings">
-                <div id="warnings-dialog-title">
-                    <h5>Error Rates</h5>
-                    <span class="closebutton">x</span>
-                </div>
-                <div id="warningsDiagramm"></div>
-                <h5>Error Logs</h5>
-                <div id="warnings"></div>
+        <dialog id="warnings-dialog">
+            <div class="dialog-title">
+                <h5>Error Rates</h5>
+                <span class="closebutton">x</span>
             </div>
-        </div>
-        <div id="delete-dialog">
-            <div class="dialog">
-                <div id="delete-dialog-title">
-                    <h5>Delete Manga "<span id="delete-title"></span>"
-                    </h5>
-                    <span class="closebutton">x</span>
-                </div>
-                <div class="container">
-                    <div id="delete-error"></div>
-                    <label for="deleteSource">Source-ID</label>
-                    <input
-                        type="text"
-                        disabled
-                        value=""
-                        id="delete-source"
-                    >
-                    <div class="bar">
-                        <button id="delete-button">Delete</button>
-                    </div>
-                </div>
+            <div id="warningsDiagramm"></div>
+            <h5>Error Logs</h5>
+            <div id="warnings"></div>
+        </dialog>
+        <dialog id="delete-dialog">
+            <div class="dialog-title">
+                <h5>Delete Manga "<span id="delete-title"></span>"</h5>
+                <span class="closebutton">x</span>
             </div>
-        </div>
-        <div id="edit-dialog">
-            <div class="dialog">
-                <div id="edit-dialog-title">
-                    <h5>Edit Manga "<span id="edit-manga-title"></span>"</h5>
-                    <span class="closebutton">x</span>
-                </div>
-                <div class="container">
-                    <div id="edit-error"></div>
-                    <label for="edit-title">Title</label>
-                    <input
-                        type="text"
-                        value=""
-                        id="edit-title"
-                    >
-                    <label for="edit-url">Url</label>
-                    <p contenteditable id="edit-url"></p>
-                    <div class="bar">
-                        <button id="edit-button">Edit</button>
-                    </div>
-                </div>
+            <form method="dialog">
+                <label for="delete-source">Source-ID</label>
+                <input disabled id="delete-source">
+                <div><button id="delete-button">Delete</button></div>
+            </form>
+        </dialog>
+        <dialog id="edit-dialog">
+            <div class="dialog-title">
+                <h5>Edit Manga "<span id="edit-manga-title"></span>"</h5>
+                <span class="closebutton">x</span>
             </div>
-        </div>
-        <div id="passcode-dialog">
-            <div class="dialog">
-                <div id="passcode-dialog-title">
-                    <h5>Authenticate</h5>
-                    <span class="closebutton">x</span>
-                </div>
-                <div class="container">
-                    <label for="passcode-input">Password</label>
-                    <input type="password" id="passcode-input">
-                    <div class="bar">
-                        <button id="passcode-button">Submit</button>
-                    </div>
-                </div>
+            <form method="dialog">
+                <label for="edit-title">Title</label>
+                <input id="edit-title">
+                <label for="edit-url">Url</label>
+                <p contenteditable id="edit-url"></p>
+                <div><button id="edit-button">Edit</button></div>
+            </form>
+        </dialog>
+        <dialog id="passcode-dialog">
+            <div class="dialog-title">
+                <h5>Authenticate</h5>
+                <span class="closebutton">x</span>
             </div>
-        </div>
+            <form method="dialog">
+                <label for="passcode-input">Password</label>
+                <input type="password" id="passcode-input">
+                <div><button id="passcode-button">Submit</button></div>
+            </form>
+        </dialog>
         <div style="display: none">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="stop action" stroke-linecap="round" stroke-linejoin="round">
               <polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"></polygon>
@@ -118,7 +90,6 @@
                 stroke-width="2"
                 stroke-linecap="round"
                 stroke-linejoin="round"
-                class="edit"
             >
                 <path d="M12 20h9"/>
                 <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>

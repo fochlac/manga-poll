@@ -1,22 +1,5 @@
 import styled from 'styled-components'
-import { DefaultText } from './Typography'
 
-export const Card = styled.div`
-    box-shadow: 0px 3px 2px -1px rgb(0 0 0 / 20%), 0px 1px 2px 1px rgb(0 0 0 / 14%), 0px 1px 4px 1px rgb(0 0 0 / 12%);
-    background: var(--background-off);
-    width: calc(100% - 16px);
-    margin: 4px 8px 12px;
-    cursor: ${({ onClick }) => (typeof onClick === 'function' ? 'pointer' : 'default')};
-`
-export const CardContent = styled.div`
-    display: flex;
-    flex-direction: column;
-    flex-grow: 1;
-    padding-right: 16px;
-    padding-left: 16px;
-    max-width: 100;
-    overflow: hidden;
-`
 export const CardActionIcon = styled.div`
     margin-left: 4px;
     display: inline-flex;
@@ -58,13 +41,4 @@ export const CardActionIcon = styled.div`
         border-right: 5px solid transparent;
         border-bottom: 6px solid var(--font);
     }
-`
-
-export const CardTextShort = styled(DefaultText)`
-    max-height: 81px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-size: 14px;
-    line-height: 16px;
-    text-align: justify;
 `

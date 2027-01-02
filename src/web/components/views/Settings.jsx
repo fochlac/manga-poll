@@ -35,28 +35,16 @@ const StyledFlexColumn = styled(FlexColumn)`
     margin-left: 10px;
 `
 
-let cachedQrSvg = null
 function LazyQr ({ value }) {
-    const [QrComp, setQrComp] = useState(() => cachedQrSvg)
+    const [QrCode, setQrCode] = useState(null)
 
     useEffect(() => {
-        if (QrComp) return
-        let active = true
-        import(/* webpackChunkName: "qrcode" */ '@wojtekmaj/react-qr-svg')
-            .then((mod) => {
-                const Comp = mod.default || mod
-                cachedQrSvg = Comp
-                if (active) setQrComp(() => Comp)
-            })
-            .catch(() => {})
-        return () => {
-            active = false
-        }
-    }, [QrComp])
+        import(/* webpackChunkName: "qrcode" */ '@wojtekmaj/react-qr-svg').then((module) => setQrCode(() => module.default))
+    }, [])
 
     return (
         <QrContainer>
-            {QrComp ? <QrComp value={value} /> : null}
+            {QrCode && <QrCode value={value} />}
         </QrContainer>
     )
 }
@@ -64,7 +52,9 @@ function LazyQr ({ value }) {
 export function SettingsView ({ hideOverlay, isExtension }) {
     const dispatch = useDispatch()
     const [error, setError] = useState('')
-    const { settings, link, externalKey } = useSelector(({ settings, link, externalKey }) => ({ settings, link, externalKey }))
+    const isDark = useSelector(({ settings }) => settings.dark)
+    const link = useSelector(({ link }) => link)
+    const externalKey = useSelector(({ externalKey }) => externalKey)
     const showLinkWarning = link?.key && externalKey && externalKey !== link.key
     const formatKey = (key) => `${key.slice(0, 5)}-${key.slice(5, 10)}-${key.slice(10)}`
     const run = (action, message) => () => {
@@ -93,7 +83,7 @@ export function SettingsView ({ hideOverlay, isExtension }) {
             <div>
                 <H6>Dark Mode</H6>
                 <ToggleSwitch
-                    checked={Boolean(settings?.dark)}
+                    checked={isDark}
                     onChange={(dark) => dispatch('setTheme', dark)}
                     label="Enable Dark Mode"
                 />
@@ -136,7 +126,7 @@ export function SettingsView ({ hideOverlay, isExtension }) {
                             )}
                         </FlexRow>
                     </div>
-                    <LinkingSection />
+                    {!link?.key && <LinkingSection />}
                     {!!link?.key && (
                         <div>
                             <H6>Unlink</H6>

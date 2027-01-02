@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'preact/hooks'
+import { useUpdates } from '../../hooks/use-updates'
 import { useDispatch, useSelector } from '../../utils/atom'
 import { ActionLink } from '../atoms/ActionLink'
 import styled from 'styled-components'
@@ -24,36 +24,19 @@ const Timer = styled(ActionLink)`
     }
 `
 
-function getRefreshText (fetchTime) {
+function getRefreshText ({ lastPing = 0, nextPing = 0 } = {}) {
     const now = Date.now()
-    const diffToLast = now - (fetchTime?.lastPing ?? 0)
-    if (diffToLast <= 2500) {
-        return 'Refreshed'
-    }
-    const diffToNext = (fetchTime?.nextPing ?? now) - now
-    return `Next refresh: ${Math.max(Math.ceil(diffToNext / 1000), 0)}s`
+    return now - lastPing <= 2500 ? 'Refreshed' : `Next refresh: ${Math.max(Math.ceil((nextPing - now) / 1000), 0)}s`
 }
 
 export function RefreshTimer () {
     const dispatch = useDispatch()
     const fetchTime = useSelector((store) => store.fetchTime)
-    const [progress, setProgress] = useState(() => getRefreshText(fetchTime))
-
-    useEffect(() => {
-        const update = () => {
-            const text = getRefreshText(fetchTime)
-            setProgress((prev) => (prev === text ? prev : text))
-        }
-        update()
-        const timer = setInterval(update, 1000)
-        return () => clearInterval(timer)
-    }, [fetchTime])
-
-    const onRefresh = useCallback(() => dispatch('triggerFetch'), [dispatch])
+    useUpdates(1000)
 
     return (
-        <Timer data-before="Refresh now!" onClick={onRefresh}>
-            {progress}
+        <Timer data-before="Refresh now!" onClick={() => dispatch('triggerFetch')}>
+            {getRefreshText(fetchTime)}
         </Timer>
     )
 }
