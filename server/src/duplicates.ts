@@ -1,24 +1,24 @@
-import fs from 'fs'
-
 import { markLinksWithSourceChanged } from './link-storage'
 import { getSources, removeSource, updateSource } from './source-storage'
 import { deleteUrlBySource } from './url-storage'
-import { createWrite, getDbPath } from './utils/db'
+import { createWrite, getDbPath, readFile } from './utils/db'
 import { getHost } from './utils/parse'
 
 const duplicatesPath = getDbPath('duplicates.json')
 
-let duplicates: Record<string, string> = {}
-try {
-    const stored = JSON.parse(fs.readFileSync(duplicatesPath, { encoding: 'utf-8' }))
-    // older versions stored the complete source instead of its id for some duplicates
-    duplicates = Object.fromEntries(Object.entries<any>(stored).map(([id, original]) => [id, original?.id || original]))
-}
-catch (e) {
-    console.log(e)
-}
-
 const writeDuplicates = createWrite(duplicatesPath)
+const duplicates = readFile<string>(
+    duplicatesPath,
+    (duplicates) => {
+        // older versions stored the complete source instead of its id for some duplicates
+        const outdated = Object.entries<any>(duplicates).filter(([, original]) => original?.id)
+        outdated.forEach(([id, original]) => {
+            duplicates[id] = original.id
+        })
+        return outdated.length > 0
+    },
+    writeDuplicates
+)
 
 export function findAndCleanDuplicates () {
     const sourceList = Object.values(getSources())
@@ -103,6 +103,10 @@ export function findAndCleanDuplicates () {
 }
 
 export function checkForDuplicate (id: string): string {
+    // ids are sent by clients, so they might be the name of a method
+    if (typeof duplicates[id] !== 'string') {
+        return id
+    }
     // the original might have been replaced later as well
     const visited = new Set<string>()
     while (duplicates[id] && !visited.has(id)) {
