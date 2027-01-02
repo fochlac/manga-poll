@@ -13,13 +13,11 @@ import { fromAccountKey, isAccountKey, toAccountKey } from './utils/keys'
 
 const MAX_FAILURES = 3
 const FAILURE_PERIOD = 10 * 1000
-// ids of sources and chapters
-const MAX_ID_LENGTH = 500
 const FAILURE_DELAY = Number(process.env.LINK_FAILURE_DELAY ?? 5000)
 
 function createPayload (link: Link) {
     const { hiddenChapters, hide, sources, lastModified } = link
-    const sourceIds = Array.from(new Set((sources || []).map(checkForDuplicate)))
+    const sourceIds = Array.from(new Set(sources.map(checkForDuplicate)))
 
     return {
         key: toAccountKey(link),
@@ -53,14 +51,23 @@ function isValidOperation (operation: LinkOperation) {
         return Number.isFinite(operation.until)
     }
     return ['follow', 'unfollow', 'read'].includes(operation?.type) &&
-        typeof operation.id === 'string' &&
-        operation.id.length <= MAX_ID_LENGTH
+        typeof operation.id === 'string'
 }
 
 // Responds to requests with a wrong key slowly, to make guessing keys more expensive.
-const handleKeyErrors = (handler) => (req, res) => {
+const withLink = (handler: (link: Link, req, res) => void) => (req, res) => {
     try {
-        handler(req, res)
+        const { id, pw } = fromAccountKey(req.params.key)
+        const link = getLink(id)
+        if (!link) {
+            throw new Error('Bad id or pw.')
+        }
+        checkPassword(link, pw)
+        if (link.deleted) {
+            return res.status(404).json({ valid: false, reason: 'deleted', message: 'Not found' })
+        }
+        markSeen(link)
+        handler(link, req, res)
     }
     catch (e) {
         console.log(e.message)
@@ -68,43 +75,25 @@ const handleKeyErrors = (handler) => (req, res) => {
     }
 }
 
+const isUnknown = (key: string) => isAccountKey(key) && !getLink(fromAccountKey(key).id)
+
 // Responds to broken data at once, it would be the same with the right key.
-const withLinkData = (handler: (data: Partial<LinkData>, req, res) => void) => (req, res) => {
-    const data = parseLinkData(req.body)
-    if (!data) {
-        return res.status(400).json({ valid: false })
-    }
-    handler(data, req, res)
+function checkLinkData (req, res, next) {
+    req.body = parseLinkData(req.body)
+    req.body ? next() : res.status(400).json({ valid: false })
 }
 
-const withLink = (handler: (link: Link, req, res) => void) => handleKeyErrors((req, res) => {
-    const { id, pw } = fromAccountKey(req.params.key)
-    const link = getLink(id)
-    if (!link) {
-        throw new Error('Bad id or pw.')
-    }
-    checkPassword(link, pw)
-    if (link.deleted) {
-        return res.status(404).json({ valid: false, reason: 'deleted', message: 'Not found' })
-    }
-    handler(link, req, res)
-})
-
 export function linksController (app) {
-    app.post('/api/links', withLinkData((data, _req, res) => {
-        res.status(200).json({ valid: true, payload: createPayload(createLink(data)) })
-    }))
+    app.post('/api/links', checkLinkData, (req, res) => {
+        res.status(200).json({ valid: true, payload: createPayload(createLink(req.body)) })
+    })
 
     /*
      * Applies the changes of a client and tells it what else has changed since its last sync. The payload is null, if
      * the client is up to date after applying its own changes.
      */
     app.post('/api/links/:key/sync', (req, res, next) => {
-        const { key } = req.params
-        if (isAccountKey(key) && !getLink(fromAccountKey(key).id)) {
-            return res.status(404).json({ valid: false, reason: 'unknown' })
-        }
-        next()
+        isUnknown(req.params.key) ? res.status(404).json({ valid: false, reason: 'unknown' }) : next()
     }, withLink((link, req, res) => {
         const { lastModified, operations } = req.body
         if (!Array.isArray(operations) || !operations.every(isValidOperation)) {
@@ -112,7 +101,6 @@ export function linksController (app) {
         }
         const isUpToDate = lastModified === link.lastModified
         applyLinkOperations(link, operations)
-        markSeen(link)
 
         res.status(200).json({
             valid: true,
@@ -121,22 +109,21 @@ export function linksController (app) {
         })
     }))
 
-    app.put('/api/links/:key', withLinkData((data, req, res) => handleKeyErrors(() => {
-        const { id, pw } = fromAccountKey(req.params.key)
-        if (!getLink(id)) {
-            // restores accounts which got lost on the server
-            return res.status(200).json({ valid: true, payload: createPayload(createLink(data, id, pw)) })
+    app.put('/api/links/:key', checkLinkData, (req, res, next) => {
+        const { key } = req.params
+        if (!isUnknown(key)) {
+            return next()
         }
-        withLink((link) => {
-            replaceLinkData(link, data)
-            markSeen(link)
-            res.status(200).json({ valid: true, payload: createPayload(link) })
-        })(req, res)
-    })(req, res)))
+        // restores accounts which got lost on the server
+        const { id, pw } = fromAccountKey(key)
+        res.status(200).json({ valid: true, payload: createPayload(createLink(req.body, id, pw)) })
+    }, withLink((link, req, res) => {
+        replaceLinkData(link, req.body)
+        res.status(200).json({ valid: true, payload: createPayload(link) })
+    }))
 
     app.get('/api/links/:key', withLink((link, req, res) => {
         const { changedSince } = req.query
-        markSeen(link)
         if (changedSince && Number(changedSince) >= link.lastModified) {
             return res.status(304).send()
         }
