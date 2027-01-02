@@ -1,6 +1,7 @@
 import { customAlphabet, urlAlphabet } from 'nanoid'
 import { deleteSourcesFromLinks, markLinksWithSourceChanged } from './link-storage'
 import { createWrite, getDbPath, readFile } from './utils/db'
+import { isPublicUrl } from './utils/network'
 import { normalizeAsuraMangaId, normalizeAsuraUrl } from './utils/parse'
 
 declare global {
@@ -15,6 +16,10 @@ declare global {
         imageUrl?: string
     }
 }
+
+// Updates come from the scraper, which would find them again after a crash. New and removed sources are written faster,
+// because accounts refer to them.
+const UPDATE_DELAY = 20 * 1000
 
 const nanoid = customAlphabet(urlAlphabet, 10)
 const sourcesPath = getDbPath('sources.json')
@@ -54,11 +59,35 @@ const sources: Record<string, Source> = readFile<Source>(
     writeSources
 )
 
-export function getSources () {
-    return sources
+export const getSources = () => sources
+
+export const getSource = (id: string): Source | undefined =>
+    Object.prototype.hasOwnProperty.call(sources, id) ? sources[id] : undefined
+
+// Id of the first source for each address, created with the first search after a change.
+let sourceIndex: Map<string, string> | null = null
+const getIndexKey = (url: string, mangaId: string) => `${url}\n${mangaId}`
+
+export function findSource (url: string, mangaId: string): Source | undefined {
+    if (!sourceIndex) {
+        sourceIndex = new Map()
+        Object.values(sources).forEach(({ id, url, mangaId }) => {
+            const key = getIndexKey(url, mangaId)
+            if (!sourceIndex.has(key)) {
+                sourceIndex.set(key, id)
+            }
+        })
+    }
+    return sources[sourceIndex.get(getIndexKey(url, mangaId))]
 }
 
-export async function addSource (title, url, mangaId, type, imageUrl = '', description = '') {
+function save (delay?: number) {
+    sourceIndex = null
+    writeSources(sources, delay)
+    triggerSourceChangeCallbacks()
+}
+
+export async function addSource (title: string, url: string, mangaId: string, type: string, imageUrl = '', description = ''): Promise<Source> {
     if (type === 'asura') {
         url = normalizeAsuraUrl(url)
         mangaId = normalizeAsuraMangaId(mangaId)
@@ -74,44 +103,45 @@ export async function addSource (title, url, mangaId, type, imageUrl = '', descr
         type
     }
     sources[entry.id] = entry
-    triggerSourceChangeCallbacks()
-    writeSources(sources)
+    save()
     return entry
 }
 
-export async function updateSource (id, { title, url, mangaId, imageUrl, description }: Partial<Source>) {
-    const entry = sources[id]
-    if (entry) {
-        if (entry.type === 'asura') {
-            url = normalizeAsuraUrl(url)
-            mangaId = normalizeAsuraMangaId(mangaId)
-        }
-        entry.title = title
-        entry.url = url
-        entry.mangaId = mangaId
-        if (imageUrl) {
-            entry.imageUrl = imageUrl
-        }
-        if (description) {
-            entry.description = description
-        }
-        sources[id] = entry
-        markLinksWithSourceChanged(id)
-        writeSources(sources)
-        triggerSourceChangeCallbacks()
-        return entry
+export async function updateSource (id: string, { title, url, mangaId, imageUrl, description }: Partial<Source>): Promise<Source> {
+    const entry = getSource(id)
+    if (!entry) {
+        throw new Error(`Cannot update. Source with ${id} doesn't exist.`)
     }
-    throw new Error(`Cannot update. Source with ${id} doesn't exist.`)
+    if (entry.type === 'asura') {
+        url = normalizeAsuraUrl(url)
+        mangaId = normalizeAsuraMangaId(mangaId)
+    }
+    if (url !== entry.url && !isPublicUrl(url)) {
+        console.log(`Ignored invalid address "${url}" for source ${id}.`)
+        url = entry.url
+    }
+    const changes = {
+        title: title ?? entry.title,
+        url,
+        mangaId: mangaId ?? entry.mangaId,
+        imageUrl: imageUrl || entry.imageUrl,
+        description: description || entry.description
+    }
+    if (Object.keys(changes).some((key) => changes[key] !== entry[key])) {
+        Object.assign(entry, changes)
+        markLinksWithSourceChanged(id)
+        save(UPDATE_DELAY)
+    }
+    return entry
 }
 
-export function removeSource (id) {
-    if (sources[id]) {
-        delete sources[id]
-        writeSources(sources)
-        triggerSourceChangeCallbacks()
-        return true
+export function removeSource (id: string) {
+    if (!getSource(id)) {
+        throw new Error(`Cannot delete. Source with ${id} doesn't exist.`)
     }
-    throw new Error(`Cannot delete. Source with ${id} doesn't exist.`)
+    delete sources[id]
+    save()
+    return true
 }
 
 const callbacks = []
