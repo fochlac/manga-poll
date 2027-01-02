@@ -56,7 +56,8 @@ test('a new chapter is shown', async ({ server, api, sites, browser1 }) => {
 | `stop()`, `kill()`, `restart(data)` | Like a deployment, like a crash (loses changes of the last 500ms). Clients get a 502 until the next start |
 | `scrape()` | Skips 10 minutes and waits until all sites were checked |
 | `scraped()` | Waits until the scraper is idle. It also runs after each start |
-| `advance(ms)` | Skips time on the server, each timer that is due runs once |
+| `advance(ms)` | Skips time on the server, each timer that is due runs once. An active scraper keeps its time |
+| `crashScraper()` | The worker thread of the active run dies |
 | `readDb('links')` | Content of a database file. Changes are written after at most 500ms, so use `expect.poll` |
 | `log`, `url` | Output and local address |
 
@@ -104,5 +105,4 @@ The buttons of the content script are outside of the visible area until the mous
 - **Time:** see `support/clock.js`. Pauses between 1 and 10 seconds are shortened to 1% on the server (`pauseFactor`), e.g. the 5 seconds before a new chapter is checked. Everything from 20 seconds on waits for the real time or `advance()`.
 - **Rate limit:** every test has its own IP.
 - **Scraper:** `scrape()` recognizes the start and the end of the scraper by the log messages in `support/server.js`. If they change, adapt the two expressions there.
-- **Node 24:** the package `esm` which loads the scraper crashes with it. The hook replaces it with the normal `require`, so the tests don't notice if the real server isn't able to scrape because of its Node version.
 - **Server browser:** the server starts its own Chromium for Cloudflare pages. This always fails here, as it would ignore the gateway.

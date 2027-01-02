@@ -14,6 +14,16 @@ interface Page {
 
 const hosts: Record<string, { nextRequest: number; timeouts: number }> = {}
 
+/*
+ * Reading a page blocks the thread. If many answers arrive at the same time, only one is read after another, and the
+ * other connections are handled in between. Otherwise they would reach their time limit, although the site answered.
+ */
+let turn: Promise<unknown> = Promise.resolve()
+function waitForTurn () {
+    turn = turn.then(() => new Promise((resolve) => setImmediate(resolve)))
+    return turn
+}
+
 // Status and body are not checked.
 export async function fetchPage (url: string, options: Record<string, unknown> = {}): Promise<Page> {
     const { host } = new URL(url)
@@ -31,6 +41,7 @@ export async function fetchPage (url: string, options: Record<string, unknown> =
         const response = await fetch(url, { ...options, headers: { ...headers, ...options.headers as Record<string, string> } })
         const body = await response.text()
         state.timeouts = 0
+        await waitForTurn()
         return { body, status: response.status }
     }
     catch (e) {

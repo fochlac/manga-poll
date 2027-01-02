@@ -27,7 +27,7 @@ Paths without a folder are relative to `server/src`. Line numbers are from commi
 
 One Node process runs an Express 4 server. All data is in memory and is written to JSON files. There is no database server.
 
-Every 10 minutes the process forks a worker. The worker gets all sources and all chapters, fetches the manga sites and returns what is new. Only the main process changes data.
+Every 10 minutes the process starts a worker thread. It gets the followed sources and their chapters, fetches the manga sites and returns what is new. Only the main thread changes data.
 
 | File | Task |
 | --- | --- |
@@ -39,13 +39,17 @@ Every 10 minutes the process forks a worker. The worker gets all sources and all
 | `subscriptions-controller.ts` | Firebase topics, sending is disabled |
 | `stats.ts` | Warnings, failure rates, user counts, host list |
 | `scheduler.ts` | Starts the worker, stores its results |
-| `schedule-worker/fetch-chapters.ts` | Code of the worker |
-| `parser.ts` | Parser registry and helpers: Cloudflare, browser, comparing chapters |
-| `parser/generic-parser.ts` | Factory for parsers that read a front page |
+| `schedule-worker/` | Worker: `fetch-chapters.ts` is the entry point, `scrape.ts` distributes the work, `messages.ts` are the types of the messages |
+| `parser.ts`, `parser/types.ts` | The part of the parsers that the main process needs: list of types, `createSource`. Must stay free of heavy imports |
+| `parser/request.ts` | All requests of the parsers: limits per host, time limits |
+| `parser/cloudflare.ts` | Recognizes Cloudflare pages, reads them with Chromium |
+| `parser/compare-chapters.ts` | Finds new and changed chapters |
+| `parser/generic-parser.ts`, `parser/series-parser.ts` | Factories for parsers that read a front page, or one page per series |
 | `parser/parse-*.ts` | One file per site or theme |
 | `utils/db.ts` | Reads and writes the JSON files |
 | `utils/images.ts` | Stores and serves covers |
-| `utils/parse.ts` | Host names, Asura normalization, "2 days ago" |
+| `utils/parse.ts` | Host names, Asura normalization, dates like "2 days ago" |
+| `utils/fetch.ts` | Request with time limit, reused connections and browser headers |
 | `utils/keys.ts` | Builds chapter ids |
 
 ## Build, start and configuration
@@ -56,27 +60,24 @@ The server needs:
 
 - `dist/web` in the project root, built with `npm run build` there.
 - `server/firebase-credentials.json`. It is loaded while starting. Without a valid file the server doesn't start, although push messages are disabled.
-- `tiny-worker`. It is only listed in `devDependencies`, but needed at runtime.
 - The Chromium of Playwright, only for pages behind Cloudflare.
-- A Node version on which the package `esm` works. See [S1](#bugs).
+- Node 20 or newer. Production uses 20, CircleCI 24.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `PORT` | `43214` | Port, listens on `0.0.0.0` |
 | `DB_PATH` | `server/db` | Folder of the JSON files. It must exist |
-| `THREADS` | `100` | Parallel jobs in the worker |
+| `THREADS` | `100` | Parallel jobs in the worker. Empty or `0` means the default |
 | `ENVM` | | `DEV` scrapes the series of inactive accounts too |
 | `LINK_FAILURE_DELAY` | `5000` | Delay in ms of answers to wrong keys |
 | `MANGA_GAPI_SERVER_KEY` | | Allows reading the topics of a push token |
 
-Three paths can't be configured. They are relative to `server/dist`: `server/images`, `server/puppeteer` (HTML dumps for debugging) and `server/firebase-credentials.json`.
-
-The worker is always loaded from `server/dist/schedule-worker/fetch-chapters.js`. The path in `scheduler.ts:20` is relative to `server/node_modules/tiny-worker/lib`, not to the working directory. An outdated `server/dist` means an outdated worker.
+Two paths can't be configured. They are relative to `server/dist`: `server/images` and `server/firebase-credentials.json`.
 
 ## Startup
 
 1. Importing the modules reads all JSON files and runs the [migrations](#migrations-at-startup). `stats.ts` also cleans old warnings. Firebase is initialized.
-2. All parsers register themselves. This happens in the main process and in every worker. A new parser must be imported in `index.ts` **and** in `schedule-worker/fetch-chapters.ts`.
+2. The parsers are only loaded by the worker.
 3. Middleware and routes are added.
 4. `findAndCleanDuplicates()` runs once.
 5. The server listens. Then `init()` starts the first scraping run and the 10 minute timer. Duplicates are cleaned every 24 hours.
@@ -85,13 +86,13 @@ The storage modules import each other in a circle: `link-storage` → `duplicate
 
 ### Shutdown
 
-`SIGINT` and `SIGTERM` write all pending changes synchronously, then exit. Running requests and the worker are cut off. A worker exits when it loses the connection to its parent. After a crash, changes of the last 500 ms are lost.
+`SIGINT` and `SIGTERM` write all pending changes synchronously, then exit. Running requests and the worker are cut off. The worker thread ends together with the process, Chromium too. After a crash, changes of the last 500 ms are lost.
 
 ### Timers
 
 | Timer | Interval | Where |
 | --- | --- | --- |
-| Scraping run | 10 min, first one at startup | `scheduler.ts:167` |
+| Scraping run | 10 min, first one at startup | `scheduler.ts` |
 | Clean duplicates | 24 h, and at startup | `index.ts:68` |
 | Clean warnings | 1 min | `stats.ts:287` |
 | New hour in the user history | 1 h | `stats.ts:82` |
@@ -335,21 +336,25 @@ Despite its name it contains no IP addresses. `daily` is a list of up to 24 obje
 
 ### Schedule
 
-`init()` starts a run at once and then checks every 10 minutes (`scheduler.ts:165`).
+`init()` starts a run at once and then every 10 minutes.
 
 - Only sources followed by an account seen in the last 7 days are included.
-- A new run is skipped while another one is running, but for at most 15 minutes. A longer run overlaps with the next one.
+- Runs never overlap. If the previous one is still active, the next one is skipped.
 - `POST` and `PUT /api/sources` start their own worker for one source, independent of that.
+- Every 6 hours, and after the start, a run is **thorough**: Chromium is allowed, and MangaDex lists are read completely.
 
 ### Worker
 
-Each run forks a new process with `tiny-worker`. It gets all sources of the run and **all stored chapters** as JSON. It doesn't read or write the database. The result is one message at the end: a list of `{ hasError, source, error, result }`.
+Each run starts a new worker thread. It has no access to the database, everything is sent to it: the sources in parts of 10, together with their stored chapters, then `START` with the options. Each message only blocks the server for a few milliseconds.
 
-- After 59 minutes, `FORCE_STOP` skips the series that haven't started.
-- After 59.5 minutes, the worker is killed. All results of the run are lost.
-- If the worker dies without a message, nobody notices. The run only ends after 59.5 minutes.
-- Errors become `{}` on the way, because JSON doesn't keep them. Undefined fields disappear.
-- Nothing survives in the worker between runs. Everything must be passed in.
+The worker sends one message per source with `{ sourceId, result }` or `{ sourceId, error }` as soon as it is checked, and `DONE` at the end. Nothing survives in the worker between runs.
+
+- The main thread stores the results every 30 seconds and at the end of the run. It doesn't store each one at once, because every change writes complete database files.
+- If the worker dies, the run ends at once with an error. Results that were already received are stored. `POST /api/sources` answers with `500`.
+- If the worker sends nothing for 15 minutes, it is stopped with `terminate()`. This is only the last resort: in about 1 of 100 cases in the E2E tests (Node 24, Windows), it crashed the whole process. More than 1,000 attempts outside of the tests, also with Node 20, didn't.
+- The heap of the worker is limited to 1 GB. Without the limit, a lack of memory would stop the server.
+
+Why a new thread for each run: starting one costs less than a second in the background, and all its memory is released afterwards. A permanent thread would keep it, and its counters and connections, for the 9 minutes in which nothing happens.
 
 ### Jobs
 
@@ -358,9 +363,24 @@ Two kinds of jobs exist:
 - **Front page**: one job per host, if the type has a front page parser. It gets all sources of this host. The type of the first source decides, even if others have another type.
 - **Series**: one job per source, for all other types.
 
-Up to `THREADS` jobs run at the same time. A series job takes at least 2.5 seconds, also if the answer was faster. This is the only brake: there is no limit per host. With 100 threads, up to 100 requests can go to the same host at once.
+A source with an unknown type only causes a warning. Errors of a job don't affect the others.
 
-A series job is skipped if an earlier job of the same host failed with a Cloudflare error. This rarely works: most parsers turn errors into warnings, and then the worker doesn't see them. It only works for the chapter check of Madara.
+Limits:
+
+| Limit | Value | Where |
+| --- | --- | --- |
+| Parallel jobs | `THREADS` | `scrape.ts` |
+| Parallel jobs per host (last two parts of the name) | 3 | `scrape.ts` |
+| Start of two requests to the same host | At least 250 ms between them | `parser/request.ts` |
+| Time until the headers arrive, and again until the end of the body | 15 s each | `utils/fetch.ts` |
+| Timeouts in a row until a host is skipped for the rest of the run | 3 | `parser/request.ts` |
+| A page in Chromium | 60 s | `parser/cloudflare.ts` |
+
+The skipped series of a host get a warning too. So a host that doesn't answer never blocks the others.
+
+Answers are parsed one after another. In between, the worker reads from the other connections. Otherwise many answers at the same time would block it so long that requests reach their time limit, although the site answered.
+
+Connections are reused. Idle ones are closed after 3 seconds, because some servers close them after 5.
 
 ### Cloudflare
 
@@ -369,16 +389,16 @@ A series job is skipped if an earlier job of the same host failed with a Cloudfl
 | Step | Front page parsers | Series parsers |
 | --- | --- | --- |
 | 1. Request with `node-fetch` and fixed browser headers | yes | yes |
-| 2. Chromium (Playwright with the stealth plugin), one page after another | Only if allowed in this run | no |
-| 3. browserless.io | Meant for `rizzfables.com` and only `mangastream`, but can't be reached, see [S17](#bugs) | no |
+| 2. Chromium (Playwright with the stealth plugin), one page after another | Only in thorough runs | no |
+| 3. browserless.io, if Chromium fails | Only `rizzfables.com` with the type `mangastream` | no |
 
-Chromium is allowed if the run has more than 2 sources and the last such run was at least 6 hours ago. So a front page behind Cloudflare is read at most every 6 hours. Otherwise the job returns nothing, without a warning.
+So a front page behind Cloudflare is read at most every 6 hours. Otherwise the job returns nothing, without a warning.
 
-Pages read by Chromium or browserless are also saved in `server/puppeteer`.
+Chromium is started with the first page that needs it, and used for all pages of the run. Playwright is only loaded then.
 
 ### Comparing chapters
 
-`categorizeRemoteUrls` (`parser.ts:313`) compares each found chapter with the stored one of the same id:
+`compareChapters` compares each found chapter with the stored one of the same id:
 
 | Result | When |
 | --- | --- |
@@ -387,19 +407,22 @@ Pages read by Chromium or browserless are also saved in `server/puppeteer`.
 | Warning | No address, no host, no valid chapter number, or rejected by the parser's own check |
 | Ignored | Nothing changed |
 
-The lock counts as changed if `lockedUntil` is different and at least one of both values is in the future. `undefined` means the parser doesn't know it.
-
-A chapter that disappears from the site stays stored.
+- If a page contains a chapter twice, the last one is used.
+- Dates are only read for new chapters (`getCreated`).
+- The lock counts as changed if `lockedUntil` is different and at least one of both values is in the future. `undefined` means the parser doesn't know it.
+- A chapter that disappears from the site stays stored.
 
 ### Storing the results
 
-`fetchForSources` (`scheduler.ts:62`) handles each result:
+`storeResult` in `scheduler.ts` handles each result. If the source was deleted during the run, the result is ignored.
 
-1. **Cover and description**: if one is missing and the parser delivered both, the cover is stored first, then the source is updated. Covers from `fmcdn.mfcdn.net` are not used.
-2. **Otherwise, changed source data**: title, address or `mangaId` are updated.
+1. **Changed source data**: title, address or `mangaId` are updated, unless an admin changed them during the run.
+2. **Cover and description**: if one is missing and the parser delivered both, the cover is stored and then the source is updated. If the cover can't be loaded, only a missing description is stored. Covers from `fmcdn.mfcdn.net` are not used, and then the description isn't stored either.
 3. **Changed chapters**: address, number, host and lock are updated, `created` stays.
-4. **New chapters** are added.
-5. **Warnings** are stored. A warning with the key `null` is only logged.
+4. **New chapters** are added, with the new title of the source. Chapters that were stored in the meantime are skipped.
+5. **Warnings** are stored.
+
+Nobody waits for the cover. `POST /api/sources` answers before cover and description are stored, clients get them with the next sync.
 
 `created` of a new chapter is the current time. The date on the page is used instead:
 
@@ -415,7 +438,7 @@ Every `updateSource` marks all accounts following the source as changed, so they
 
 ## Parsers
 
-A parser is `{ type, fetchFunction, fetchFrontPageFunction? }`, registered with `registerParser`. If `fetchFrontPageFunction` exists, `fetchFunction` is never used.
+A parser has either `fetchSeries` (created with `createSeriesParser`) or `fetchFrontPage` (created with `createParser`). `schedule-worker/scrape.ts` contains the list of all parsers, `parser/types.ts` the list of their types. TypeScript checks that both fit together.
 
 `getHost` returns the last two parts of the host name. `www.site.co.uk` becomes `co.uk`. All Asura hosts become `asurascans.com`.
 
@@ -426,25 +449,35 @@ A parser is `{ type, fetchFunction, fetchFrontPageFunction? }`, registered with 
 | `madara` | Any | See [below](#madara) | `li.wp-manga-chapter a[href*="/"]` | From the address, `12-5` becomes `12.5` | `.chapter-release-date`, format is guessed from all rows | `.summary_image img`, `meta[name=description]` |
 | `fanfox` | `fanfox.net` | `GET` series page with cookie `isAdult=1` | `#chapterlist .detail-main-list li` | `.title3, .title3a`, for example `12 (Vol. 3)` | `.title2` | `.detail-info-cover-img`, `.detail-info-right .fullcontent` |
 | `genkan` | Any | `GET` series page | `#content > .container > .row > .col-lg-9 .card .list-item` | `span` | `.item-company` plus the chapter number in ms | `.media-comic-card a.media-content`, `meta[name=description]` |
-| `mangadex` | `api.mangadex.org` | `GET /manga/<id>/feed`, 100 per page, one after another | `data[]`, English only, one per number | `attributes.chapter` | `attributes.publishAt` | Two more requests: `/manga/<id>`, `/cover/<id>` |
+| `mangadex` | `mangadex.org`, requests go to `api.mangadex.org` | See [below](#mangadex) | `data[]`, English only, one per number | `attributes.chapter` | `attributes.publishAt` | Two more requests: `/manga/<id>`, `/cover/<id>` |
 | `webtoon` | From the source, `webtoons.com` | `GET <url>/rss?title_no=<mangaId>` | RSS `item` | `episode_no` in the address | `pubDate` | RSS `channel` |
 
 Quirks:
 
 - `fanfox`: the chapter address must match `https://fanfox.net/manga/…/c<n>/1.html`. If a chapter gets its volume later, its id changes and it is new again.
-- `genkan`: a page without a cover fails completely (`parse-genkan.ts:33`).
-- `mangadex`: chapters without a number (one-shots) cause a warning in every run. The status of the answer isn't checked.
-- `webtoon`: certificates aren't checked. Needs `https`. An empty feed causes a warning.
+- `genkan`: the chapter number is added to the date in ms, so chapters of the same day are sorted.
+- `mangadex`: chapters without a number (one-shots) cause a warning in every thorough run.
+- `webtoon`: certificates aren't checked. A feed without chapters causes a warning.
 
 ### Madara
 
-1. `GET` the series page. Limit of 15 seconds until the headers arrive.
-2. If it contains chapters, they are used. Title, `mangaId` and address are compared with the source and updated.
+1. `GET` the series page.
+2. If it contains chapters, they are used. Title and `mangaId` are compared with the source and updated. Both can be found in several places of the page, the most frequent value wins. If several are equally frequent, it is the first one.
 3. Otherwise `POST /wp-admin/admin-ajax.php` with `action=manga_get_chapters`.
-4. If this request fails and the page has `#manga-chapters-holder`, `POST <url>/ajax/chapters/`.
-5. If there are 1 to 4 new chapters, each one is opened after a pause of 5 seconds. Chapters without `#wp-manga-current-chap`, or without `#image-0` and `#image-1`, are dropped and tried again in the next run. With 5 or more, nothing is checked.
+4. If this request fails and the page has `#manga-chapters-holder`, `POST <url>/ajax/chapters`.
+5. If there are 1 to 4 new chapters, each one is opened, with a pause of 5 seconds between two of them. Chapters that can't be opened, or without `#wp-manga-current-chap` and without `#image-0` and `#image-1`, are dropped and tried again in the next run. The others are stored. After a Cloudflare page, the remaining ones are not opened. With 5 or more, nothing is checked.
+
+The address of a chapter must end with a slash. Otherwise its number isn't recognized, and it causes a warning instead of a chapter.
 
 Ambiguous dates like `01/02/2026` are read as day first, unless other rows show that the month is first.
+
+### MangaDex
+
+Most runs only ask for the newest English chapters (`order[publishAt]=desc`) and stop at the first page without a new one. This is usually one request with 100 entries. If this fails, the complete list is read.
+
+The complete list, in the default order of the API, is read if nothing is stored yet, after `POST` and `PUT /api/sources`, and in thorough runs. If a chapter was translated more than once, the **last** entry of this list is used.
+
+So replaced or removed older chapters are noticed after up to 6 hours. A new chapter that was translated twice may have the address of the other translation until then. Cover and description are only requested together with the complete list.
 
 ### Front page parsers
 
@@ -458,7 +491,6 @@ A series is found by its path, otherwise by its title without special characters
 | `mangastream` | Any | `/` | `a.series:has(h4)` | `li` in the parent | `Chapter <n>` in the link |
 | `flame` | Any | `/` | `.info a[href*="/series/"]` | `.chapter-list a` two levels up | `Chapter <n>` in `.epxs` |
 | `mangagalaxy` | Any | `/` | `div.grid > div` below `h1` "Latest Update" | `a[href*="chapter"]` | `Chapter <n>` in `.chapterName` |
-| `reaper` | `reaperscans.com` | `/latest/comics` | `.grid > .flex a[href*="/series/"]:has(h5)` below "Latest updates on comics" | `a[href*="/series/<slug>/chapter"]` | `Chapter <n>` in the first `span` |
 
 All dates are like "2 hours ago" and are parsed with `parseNAgoDateString`. An unreadable date becomes today at 0:00.
 
@@ -466,17 +498,18 @@ Quirks:
 
 - `asura`: the slug ends with 8 random characters that change. They are removed, so `some-story-c987e2a8` becomes `some-story-`. Only the first 30 characters of the title are compared. The locks come from the `props` of an `astro-island` element; if they can't be read, chapters are still found.
 - `mangagalaxy`: one entry without a cover makes the whole page fail.
-- `reaper`: see [S12](#bugs).
+- Reaper Scans isn't supported anymore. `POST /api/sources` rejects the type `reaper`.
 - No extension creates `flame` or `mangagalaxy` sources. They only exist in old data.
 - The status of the answer isn't checked. An error page or a new layout looks like a page without followed series. There is no warning.
 
 ### Adding a parser
 
-1. Create `parser/parse-<name>.ts`, with `createParser` for a front page.
-2. Import it in `index.ts` and in `schedule-worker/fetch-chapters.ts`.
-3. Add a detector to the extension with the same `type` and the same format of chapter numbers, see [clients.md](clients.md#relation-to-the-server-parsers).
+1. Add the type to `SOURCE_TYPES` in `parser/types.ts`.
+2. Create `parser/parse-<name>.ts`, with `createParser` for a front page, otherwise with `createSeriesParser`. Use `fetchBody` or `fetchPage` for all requests, they contain the limits.
+3. Add it to the list in `schedule-worker/scrape.ts`.
+4. Add a detector to the extension with the same `type` and the same format of chapter numbers, see [clients.md](clients.md#relation-to-the-server-parsers).
 
-Never remove a parser while sources of its type exist, see [S3](#bugs).
+If a parser is removed while sources of its type exist, they cause a warning in every run.
 
 ## Duplicates
 
@@ -567,11 +600,10 @@ A refactoring must not break these:
 - Set `DB_PATH` to a temporary folder before importing any module, and `LINK_FAILURE_DELAY` to a small value.
 - Importing `index.ts`, `scheduler.ts` or `source-controller.ts` needs Firebase credentials. A file with a made up account and a newly generated RSA key is enough, nothing is sent.
 - Importing `index.ts` starts a scraping run. With an empty `links.json` nothing is requested from a site.
-- On Node 24 the worker doesn't run ([S1](#bugs)). Tests have to replace `esm`, for example with a preloaded script, or replace the worker.
-- The worker is loaded from `server/dist`, also if the main process runs from elsewhere. Tests need a fresh build.
+- The worker is loaded from the folder of the compiled `scheduler.js`. Tests of the scheduler need a build, `scrape()` can be tested without a thread.
 - `madara`, `genkan`, `mangastream`, `flame` and `mangagalaxy` work with a fake site on `http://localhost:<port>`. The host in the ids is then `localhost:<port>`. Don't use `127.0.0.1`, it becomes `0.1:<port>`.
-- `asura`, `mangadex`, `fanfox`, `webtoon` and `reaper` contain fixed addresses or need `https`. Their requests must be intercepted.
-- Each fetch takes at least 2.5 seconds, for Madara 5 more per new chapter if there are fewer than 5. Use 5 or more chapters for fast tests.
+- `asura`, `mangadex`, `fanfox` and `webtoon` contain fixed addresses or need `https`. Their requests must be intercepted.
+- Requests to the same host start 250 ms after each other. For Madara there are 5 seconds between the checks of new chapters if there are fewer than 5. Use 5 or more chapters for fast tests.
 - All modules have state from the import on. Use a new process or `jest.isolateModules` for a clean start.
 
 ## Bugs and oddities found
@@ -582,62 +614,38 @@ A refactoring must not break these:
 
 | # | Where | Problem | State |
 | --- | --- | --- | --- |
-| S1 | `scheduler.ts:20` | The option `esm: true` loads the package `esm`, which fails on Node 24. The worker dies at once and nothing is scraped. `POST /api/sources` doesn't answer, and the source stays without chapters for 59.5 minutes. CircleCI uses Node 24. Which version the live server uses wasn't checked | Run |
 | S2 | `link-storage.ts:54,85`, `link-controller.ts:94` | `POST` and `PUT /api/links` don't check types. A text as `sources` is stored, and then `getLinkSources` throws in every run. **One anonymous request stops scraping for everyone**, also after a restart | Run |
-| S3 | `parser.ts:52`, `fetch-chapters.ts:66` | One followed source with a type that has no parser kills the worker. Chapters of all other series are lost too. `leviathan` was removed in 2024, so old data may contain such sources | Run; old data suspected |
-| S4 | `scheduler.ts:30-43` | The server doesn't notice when a worker dies. The run hangs for 59.5 minutes. After 15 minutes the next run starts anyway | Run |
-| S5 | `scheduler.ts:85,98` | `updateSource` rejects if the source was deleted during the run. Nobody handles this, **the server stops** | Run |
 | S6 | `subscriptions-controller.ts:58,86` | If Google can't be reached or doesn't answer with JSON, **the server stops**. Only with `MANGA_GAPI_SERVER_KEY` | Run |
 | S7 | `source-controller.ts:53`, `utils/images.ts:17` | Anyone can create a source with an address of their own. The server then requests this address, also internal ones. The cover keeps its extension, so an `.html` file is stored and served from the domain of the web app. Scripts in it can read the account key of a visitor | Run |
 | S8 | `src/web/stats/render-stats.js:57`, `delete-dialog.js:45`, `edit-dialog.js:64` | Titles and addresses are inserted as HTML. Anyone can create a source with a script in its title, which then runs next to the admin password | Read |
 | S9 | `url-controller.ts:46-48` | If no chapter is newer than `date`, `findIndex` returns -1 and the start is wrong. This is the normal state after "hide all". In the test, a `limit` of 3 returned 12 chapters, or only 1 although 6 existed | Run |
-| S10 | `parser.ts:385`, `parse-madara.ts:244` | If one new chapter can't be opened (`404`, Cloudflare), all results for this series are lost, also the other new chapters. This repeats in every run while the page fails | Run |
-| S11 | `parse-madara.ts:171,190` | Ids and titles are sorted ascending, so the **least** frequent one wins. See [below](#madara-takes-the-least-frequent-title) | Run |
-| S12 | `source-storage.ts:29`, `parse-reaper.ts` | Sources of `reaperscans.com` are deleted at every start, but `POST /api/sources` still accepts them and the parser still exists. Users can follow a series, and lose it with the next restart. The chapters stay in `urls.json` without a source | Run |
 | S13 | `url-storage.ts:105` | The server doesn't start if two chapters have the same address and the first one is deleted by the same migration, for example `12.` and `12`. Chapters like `12.` can be stored. The same happens if a key differs from the `id` in the entry | Run; real data suspected |
 | S14 | `duplicates.ts:12-19` | A broken `duplicates.json` is replaced by an empty list, the backup isn't used. Accounts then lose the series stored with old ids | Read |
 | S15 | `extract-source.js:30-33` in the extension | `leviatanscans.com` and `immortalupdates.com` are detected as type `leviathan`, which has no parser. The answer is always `500`. See [B9 in clients.md](clients.md#bugs) | Read |
-| S16 | `scheduler.ts:83-90` | If a description exists but the cover can't be loaded, the source is updated in every run. All accounts following it load their complete data again every 10 minutes | Run |
-| S17 | `generic-parser.ts:120` | The condition contains `rizzfables.com.` with a dot at the end, so browserless is never used | Run |
-| S18 | `scheduler.ts:139`, `url-storage.ts:188` | If two runs overlap, both add the same chapter. The second one changes `created`, and the chapter can become unread again | Run |
-| S19 | `parser.ts:3`, `parse-*.ts`, `utils/images.ts:20` | Only Madara has a time limit, and only until the headers arrive. One site that doesn't answer blocks the whole run, which is then killed without storing anything | Read |
-| S20 | `stats.ts:204`, `scheduler.ts:171` | The failure rates expect a run every 5 minutes, but it is every 10. They are half as high as they should be | Read |
+| S19 | `utils/images.ts:20` | Loading a cover has no time limit. It doesn't block the run | Read |
+| S20 | `stats.ts:204`, `scheduler.ts` | The failure rates expect a run every 5 minutes, but it is every 10. They are half as high as they should be | Read |
 | S21 | `src/web/stats/render-stats.js:46-51` | The list starts with the text `undefined`. From the second refresh on, hosts without changes are listed twice | Read |
 | S22 | `src/web/stats/render-stats.js:81` | The warnings are always empty, so the warning icon, the dialog and the blacklist can't be reached | Read |
 | S23 | `url-storage.ts:158-161` | Chapters with the same date are sorted as text, 99 before 100. `requiredPerSource: 2` returned 99 and 98 instead of 100 and 99 | Run |
 | S24 | `utils/rate-limiter.ts:9`, `stats.ts:96` | Complete account keys are written to the log and to `ip-history.json` | Read |
-| S25 | `parse-madara.ts:192` | Addresses with more than two folders are cut: `/en/manga/slug/` becomes `/en/manga/`. The source is then useless. Addresses without a slash at the end are never updated | Run (expression); affected sites suspected |
 | S26 | `utils/parse.ts:20,32` | An Asura slug without the random suffix loses a last word of 8 letters, `solo-leveling` becomes `solo-`. The client does the same | Run (function); real slugs suspected |
-
-#### Madara takes the least frequent title
-
-Can S11 happen with real markup? No saved Madara page was available, so this is based on the structure of the theme.
-
-- **Title: likely.** The candidates are the `headline` of the structured data, the heading of the page and the title of the rating. Without changes all three are equal. If an SEO text is used as `headline`, it appears once and the real title twice. In a test with this markup, the title `Some Story` was replaced by `Some Story Manga - Read Online Free`.
-- **Id: unlikely.** All places normally contain the id of the series. It would need another id on the page, for example `manga_id` in the script of a widget. In a test with such a page, the wrong id was stored. It is used for the request in step 3 of [Madara](#madara).
-
-If all values appear equally often, the first title, or the smallest id, is used.
 
 ### Oddities
 
 | # | Where | What | State |
 | --- | --- | --- | --- |
-| Q1 | `parser.ts:312,364` | Repeated warnings should be reduced with counters. They are in the worker, which is new for every run, so this has no effect | Read |
-| Q2 | `fetch-chapters.ts:39` | If sources of one host have different types, the front page parser of the first one handles all | Read |
-| Q3 | `generic-parser.ts:52-54` | If a followed series isn't on the page, another one with the same title replaces its data. For Asura the first 30 characters are enough | Read; real cases suspected |
-| Q4 | `generic-parser.ts:111` | Error pages and changed layouts cause no warning | Read |
+| Q2 | `schedule-worker/scrape.ts` | If sources of one host have different types, the front page parser of the first one handles all | Read |
+| Q3 | `generic-parser.ts` | If a followed series isn't on the page, another one with the same title replaces its data. For Asura the first 30 characters are enough | Read; real cases suspected |
+| Q4 | `generic-parser.ts` | Error pages and changed layouts cause no warning | Read |
 | Q5 | `utils/parse.ts:41` | Hosts like `site.co.uk` become `co.uk`. All such sites share warnings and the front page job | Run |
 | Q6 | `stats.ts:148,424` | New warnings don't clear the cache, so the host list can be outdated | Read |
 | Q7 | `stats.ts:382-394` | Hours are stored in UTC without a marker, but read as local time. The rates are wrong if the server doesn't use UTC. Warnings between 0:00 and 1:00 never count for the day | Read |
 | Q8 | `link-storage.ts:143` | When a source is deleted, accounts that stored it with an old id aren't marked as changed | Read |
 | Q9 | `link-controller.ts:102` | `sync` answers unknown ids at once with `404`. This shows which ids exist, and avoids the delay | Run |
 | Q10 | `subscriptions-controller.ts:9` | Logs the first and last 10 characters of the Google key | Read |
-| Q11 | `parse-madara.ts:253-274` | If `admin-ajax.php` answers with an empty page and `200`, the third way isn't tried | Read |
-| Q12 | `parse-mangadex.ts:29` | If the number of chapters is a multiple of 100, one request is unnecessary | Read |
+| Q11 | `parse-madara.ts` | If `admin-ajax.php` answers with an empty page and `200`, the third way isn't tried | Read |
 | Q13 | `index.ts:50` | Missing files and covers return the start page with `200` | Run |
-| Q14 | `scheduler.ts:76` | Storing a cover writes back the title and address from the start of the run. Changes by the admin in the meantime are lost | Read |
 | Q15 | `link-storage.ts:71` | Deleted accounts, unused sources, old chapters, covers and `allTime` are never removed. The files only grow | Read |
-| Q16 | `server/package.json` | `body-parser` and `node-polyfill-webpack-plugin` aren't used | Read |
 
 The admin password and the browserless token in the source code are listed in [requirements.md](requirements.md#known-issues-not-changed).
 

@@ -111,8 +111,8 @@ async function readPage (url: string): Promise<string> {
         return await page.evaluate(() => document.body.innerHTML)
     }
     finally {
-        // not awaited, the browser might hang
-        context.close().catch(() => console.log(`Unable to close ${url}.`))
+        // not awaited, the browser might hang or is already closed
+        context.close().catch(() => null)
     }
 }
 

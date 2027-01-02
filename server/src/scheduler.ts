@@ -22,7 +22,7 @@ const STORE_INTERVAL = 30 * SECOND
 // the worker is stopped, if it delivers nothing for this time
 const WORKER_TIME_LIMIT = 15 * MINUTE
 const WORKER_EXIT_TIME_LIMIT = 30 * SECOND
-const SOURCES_PER_MESSAGE = 25
+const SOURCES_PER_MESSAGE = 10
 
 const nextTick = () => new Promise((resolve) => setImmediate(resolve))
 

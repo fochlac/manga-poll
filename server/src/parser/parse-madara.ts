@@ -1,4 +1,4 @@
-import cheerio, { CheerioAPI } from 'cheerio'
+import cheerio, { Cheerio, CheerioAPI, Element } from 'cheerio'
 import FormData from 'form-data'
 import { getUrlKey } from '../utils/keys'
 import { getHost, getStartOfDay, joinUrl, parseNAgoDateString } from '../utils/parse'
@@ -9,6 +9,23 @@ import { createEmptyListResult, createSeriesParser, getSourceInfo } from './seri
 import { ChapterResult, SourceInfo, StoredChapters, Warning } from './types'
 
 const CHAPTER_LINKS = 'li.wp-manga-chapter a[href*="/"]'
+const SERIES_ELEMENTS = [
+    'meta[name="description"]',
+    'script[type="application/ld+json"]',
+    '.summary_image img',
+    '.rating-post-id',
+    '.wp-manga-action-button[data-post]',
+    '.chapter-selection[data-manga]',
+    '#manga-chapters-holder',
+    '#manga-reading-nav-head',
+    '#manga-reading-nav-foot',
+    '#chapter-heading',
+    '.post-title h1',
+    '.rate-title'
+].join()
+
+// finds elements that are part of SERIES_ELEMENTS
+type Find = (selector: string) => Cheerio<Element>
 
 // --- dates ---
 const dateMonthFirst = /^[^\d]*(1[012]|0\d|\d)[^\d](3[0,1]|[012]\d|\d)[^\d](\d{2}|\d{4})[^\d]*$/
@@ -175,21 +192,21 @@ function toPlainText (text?: unknown): string | undefined {
 }
 
 // Title and id of the site, if they are different. The address isn't on the page.
-function getSourceUpdate ($: CheerioAPI, html: string, source: Source): SourceInfo['update'] | undefined {
+function getSourceUpdate (find: Find, html: string, source: Source): SourceInfo['update'] | undefined {
     const mangaId = getMostFrequent([
         ...Array.from(html.matchAll(/["']?manga_id["']?:\s?["']?(\d{2,10})["']?/g), ([, id]) => id),
-        $('.rating-post-id').val(),
-        $('.wp-manga-action-button[data-post]').first().data('post'),
-        $('.chapter-selection[data-manga]').first().data('manga'),
-        $('#manga-chapters-holder').data('id'),
-        $('#manga-reading-nav-head').data('id'),
-        $('#manga-reading-nav-foot').data('id')
+        find('.rating-post-id').val(),
+        find('.wp-manga-action-button[data-post]').first().data('post'),
+        find('.chapter-selection[data-manga]').first().data('manga'),
+        find('#manga-chapters-holder').data('id'),
+        find('#manga-reading-nav-head').data('id'),
+        find('#manga-reading-nav-foot').data('id')
     ])
     const title = getMostFrequent([
-        $('script[type="application/ld+json"]').toArray().map((script) => readHeadline($(script).text())).find((headline) => headline),
-        $('#chapter-heading').text().split(' - ')[0],
-        $('.post-title h1').contents().filter((_index, { nodeType }) => nodeType === 3).text(),
-        $('.rate-title').attr('title')
+        find('script[type="application/ld+json"]').map((_index, script) => readHeadline(cheerio.text([script]))).toArray().find((headline) => headline),
+        find('#chapter-heading').text().split(' - ')[0],
+        find('.post-title h1').contents().filter((_index, { nodeType }) => nodeType === 3).text(),
+        find('.rate-title').attr('title')
     ].map(toPlainText))
 
     return mangaId && title && (mangaId !== String(source.mangaId) || title !== source.title)
@@ -197,8 +214,8 @@ function getSourceUpdate ($: CheerioAPI, html: string, source: Source): SourceIn
         : undefined
 }
 
-function getImageUrl ($: CheerioAPI): string | undefined {
-    const image = $('.summary_image img')
+function getImageUrl (find: Find): string | undefined {
+    const image = find('.summary_image img')
     const getFirst = (name: string) => image.attr(name)?.split(' ')[0]
 
     return [getFirst('data-srcset'), getFirst('srcset'), image.attr('data-src')].find((url) => /https/.test(url)) || image.attr('src')
@@ -217,9 +234,12 @@ export const madara = createSeriesParser(async (source, stored) => {
     }
 
     const $ = cheerio.load(html || '')
-    const sourceInfo = getSourceInfo(source, getImageUrl($), $('meta[name="description"]').attr('content'))
+    // every search visits the complete page, so there is only one for all of them
+    const elements = $<Element, string>(SERIES_ELEMENTS)
+    const find: Find = (selector) => elements.filter(selector)
+    const sourceInfo = getSourceInfo(source, getImageUrl(find), find('meta[name="description"]').attr('content'))
     if ($(CHAPTER_LINKS).length) {
-        const update = getSourceUpdate($, html, source)
+        const update = getSourceUpdate(find, html, source)
         return parseChapters($, source, stored, update ? { ...sourceInfo, update } : sourceInfo)
     }
 
@@ -233,7 +253,7 @@ export const madara = createSeriesParser(async (source, stored) => {
     }
     catch (ajaxError) {
         const message = `${pageError} + ${ajaxError?.message || ajaxError}`
-        if (!$('#manga-chapters-holder').length) {
+        if (!find('#manga-chapters-holder').length) {
             throw new Error(message)
         }
         $list = await loadList(joinUrl(source.url, '/ajax/chapters/')).catch((e) => {
