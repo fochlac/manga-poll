@@ -1,7 +1,8 @@
 import { Fragment } from 'preact'
-import { useCallback, useState, useRef } from 'preact/hooks'
+import { useCallback, useMemo, useRef, useState } from 'preact/hooks'
 import styled from 'styled-components'
 import { useDispatch, useSelector } from '../../utils/atom'
+import { useVirtualList } from '../../hooks/use-virtual-list'
 import { ActionLink } from '../atoms/ActionLink'
 import { CenteredDiv } from '../atoms/CenteredDiv'
 import { ListHeader } from '../atoms/ListHeader'
@@ -14,6 +15,7 @@ const List = styled.ul`
     padding: 0;
     overflow: auto;
     overflow-x: hidden;
+    overflow-anchor: none;
     margin: 0;
     width: 100%;
     padding: 0 max(calc((100vw - 800px) / 3), 4px) 0 max(8px, calc((100vw - 800px) / 3));
@@ -24,66 +26,88 @@ const HeaderRowText = styled.span`
     font-size: 15px;
 `
 
-function createUnique (key) {
-    const rendered = {}
-    return (func) => (entity) => {
-        if (!entity?.[key] || rendered[entity[key]]) return null
-        rendered[entity[key]] = true
-        return func(entity)
-    }
-}
-
-function createGroupBy (key) {
-    return (list) =>
-        list.reduce((group, entity) => {
-            const groupKey = entity?.[key]
-            if (!groupKey) return group
-            if (!group[groupKey]) group[groupKey] = []
-            group[groupKey].push(entity)
-            return group
-        }, {})
-}
+const OLD_ROW_HEIGHT = 25
 
 export function MangaFeed () {
-    const { urls } = useSelector((store) => ({ urls: store.urls, maxOld: store.maxOld }))
+    const urls = useSelector((store) => store.urls)
     const dispatch = useDispatch()
     const listRef = useRef()
     const oldChapterRef = useRef()
+    const oldAnchorRef = useRef()
     const [topButtonVisible, setTopButtonVisible] = useState(false)
-    const [expandedGroups, setExpandedGroups] = useState(new Set())
-    const scrollHandler = useCallback(() => {
-        const urls = listRef.current
-        if (!urls) {
-            return
-        }
-        let maxScroll = urls.scrollHeight - urls.offsetHeight - urls.scrollTop
-        const getRefTop = (ref) => ref?.current?.getBoundingClientRect()?.top
-        const scrollHeight = urls.offsetHeight + urls.scrollTop
+    const [expandedGroups, setExpandedGroups] = useState(() => new Set())
 
-        if (urls.scrollHeight - scrollHeight <= 50 && maxScroll !== urls.scrollHeight) {
-            maxScroll = urls.scrollHeight
-            dispatch('incrementMaxOld')
+    const { newEntries, oldUnique } = useMemo(() => {
+        const seen = new Set()
+        const groups = {}
+        for (const ch of urls?.newUrls || []) {
+            if (!ch?.sourceId || !ch?.url) continue
+            if (!groups[ch.sourceId]) groups[ch.sourceId] = []
+            groups[ch.sourceId].push(ch)
         }
-        if (
-            urls.scrollTop > 0 &&
-            oldChapterRef.current &&
-            Math.abs(getRefTop(listRef) - getRefTop(oldChapterRef)) < 10
-        ) {
-            setTopButtonVisible(true)
+        const entries = []
+        for (const [sourceId, grp] of Object.entries(groups)) {
+            const dedup = []
+            for (const ch of grp) {
+                if (!seen.has(ch.url)) {
+                    seen.add(ch.url)
+                    dedup.push(ch)
+                }
+            }
+            if (dedup.length > 0) entries.push([sourceId, dedup])
         }
-        else {
-            setTopButtonVisible(false)
+        const old = []
+        for (const ch of urls?.oldUrls || []) {
+            if (ch?.url && !seen.has(ch.url)) {
+                seen.add(ch.url)
+                old.push(ch)
+            }
         }
-    }, [listRef, setTopButtonVisible, dispatch, oldChapterRef])
+        return { newEntries: entries, oldUnique: old }
+    }, [urls])
 
-    const unique = createUnique('url')
-    const groupBy = createGroupBy('sourceId')
+    const handleScrollUpdate = useCallback((_el, scrollTop, _viewH, anchorOffset) => {
+        const showTop = scrollTop > 0 && Boolean(oldChapterRef.current) && scrollTop >= anchorOffset - 10
+        setTopButtonVisible((prev) => (prev === showTop ? prev : showTop))
+    }, [])
 
-    const newUrlGroups = groupBy(urls?.newUrls || [])
+    const handleNearEnd = useCallback(() => {
+        dispatch('incrementMaxOld')
+    }, [dispatch])
+
+    const getOldKey = useCallback((index) => oldUnique[index]?.url || index, [oldUnique])
+
+    const { startIndex, endIndex, topPad, bottomPad, onScroll } = useVirtualList({
+        count: oldUnique.length,
+        getKey: getOldKey,
+        estimatedRowHeight: OLD_ROW_HEIGHT,
+        overscan: 10,
+        containerRef: listRef,
+        offsetRef: oldChapterRef,
+        anchorRef: oldAnchorRef,
+        onScrollUpdate: handleScrollUpdate,
+        onNearEnd: handleNearEnd,
+        nearEndMargin: 80
+    })
+
+    const handleExpand = useCallback((sourceId) => {
+        setExpandedGroups((prev) => {
+            const next = new Set(prev)
+            next.add(sourceId)
+            return next
+        })
+    }, [])
+
+    const handleHideAll = useCallback(() => dispatch('hideAll'), [dispatch])
+    const handleScrollTop = useCallback(() => {
+        if (listRef.current) listRef.current.scrollTop = 0
+    }, [])
+
+    const visibleOld = oldUnique.slice(startIndex, endIndex)
 
     return (
-        <List onScroll={scrollHandler} ref={listRef}>
-            {Boolean(urls?.newUrls?.length) && (
+        <List onScroll={onScroll} ref={listRef}>
+            {Boolean(newEntries.length) && (
                 <Fragment>
                     <ListHeader>
                         <FlexRow>
@@ -91,20 +115,19 @@ export function MangaFeed () {
                             <RefreshTimer />
                         </FlexRow>
                         <CenteredDiv>
-                            <ActionLink onClick={() => dispatch('hideAll')}>Hide all</ActionLink>
+                            <ActionLink onClick={handleHideAll}>Hide all</ActionLink>
                         </CenteredDiv>
                     </ListHeader>
-                    {Object.entries(newUrlGroups).map(([sourceId, group]) => (
+                    {newEntries.map(([sourceId, group]) => (
                         <Fragment key={sourceId}>
                             {expandedGroups.has(sourceId) &&
-                                group
-                                    .slice(0, -1)
-                                    .map(unique((chapter) => (
-                                        <ChapterRow key={chapter.url} chapter={chapter} showTitle isNew />
-                                    )))}
+                                group.slice(0, -1).map((chapter) => (
+                                    <ChapterRow key={chapter.url} chapter={chapter} showTitle isNew />
+                                ))}
                             <ChapterRow
                                 key={group[group.length - 1].url}
-                                onExpand={() => setExpandedGroups((prev) => new Set(prev).add(sourceId))}
+                                sourceId={sourceId}
+                                onExpand={handleExpand}
                                 chapters={!expandedGroups.has(sourceId) ? group.length : 0}
                                 chapter={group[group.length - 1]}
                                 isNew
@@ -114,19 +137,22 @@ export function MangaFeed () {
                     ))}
                 </Fragment>
             )}
-            {Boolean(urls?.oldUrls?.length) && (
+            {Boolean(oldUnique.length) && (
                 <Fragment>
+                    <li ref={oldAnchorRef} style={{ height: 0, listStyle: 'none' }} aria-hidden="true" data-vspacer="1" />
                     <ListHeader ref={oldChapterRef}>
                         <HeaderRowText>Old Chapters</HeaderRowText>
                         {topButtonVisible && (
-                            <ActionLink onClick={() => listRef.current && (listRef.current.scrollTop = 0)}>
+                            <ActionLink onClick={handleScrollTop}>
                                 Top &#8593;
                             </ActionLink>
                         )}
                     </ListHeader>
-                    {urls.oldUrls.map(
-                        unique((chapter) => <ChapterRow key={chapter.url} chapter={chapter} showTitle />)
-                    )}
+                    {topPad > 0 && <li style={{ height: topPad, listStyle: 'none' }} aria-hidden="true" data-vspacer="1" />}
+                    {visibleOld.map((chapter) => (
+                        <ChapterRow key={chapter.url} chapter={chapter} showTitle />
+                    ))}
+                    {bottomPad > 0 && <li style={{ height: bottomPad, listStyle: 'none' }} aria-hidden="true" data-vspacer="1" />}
                 </Fragment>
             )}
         </List>

@@ -1,9 +1,13 @@
-
 export function fetchOnce (func) {
-    let result
-    return async (...args) => {
+    let result = null
+    return (...args) => {
         if (!result) {
-            result = func(...args)
+            result = Promise.resolve()
+                .then(() => func(...args))
+                .catch((err) => {
+                    result = null
+                    throw err
+                })
         }
         return result
     }

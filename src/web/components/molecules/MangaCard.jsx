@@ -1,9 +1,10 @@
 import { ExternalLink, Eye, MoreVertical } from 'preact-feather'
 import { Fragment } from 'preact'
 import { memo } from 'preact/compat'
+import { useCallback } from 'preact/hooks'
 import styled from 'styled-components'
 import { getHost } from '../../../common/utils'
-import { useDispatch, useSelector } from '../../utils/atom'
+import { useDispatch } from '../../utils/atom'
 import { ActionLink } from '../atoms/ActionLink'
 import { Card, CardActionIcon, CardContent } from '../atoms/Card'
 import { CardMenu, CardMenuItem, CardTitle, CardTitleContainer, CardTitleText } from '../atoms/CardTitle'
@@ -44,16 +45,20 @@ const MangaCardContent = styled(FlexColumn)`
     }
 `
 
-export const MangaCard = memo(({ chapters, sourceId, showDetails, search }) => {
-    const { source } = useSelector((store) => ({ source: store.sources[sourceId] }))
+export const MangaCard = memo(({ chapters, source, sourceId, showDetails }) => {
     const dispatch = useDispatch()
-
-    if (!source || search?.length && !source.title.toLowerCase().includes(search.toLowerCase())) return null
+    const onOpen = useCallback(() => showDetails(sourceId), [showDetails, sourceId])
 
     const continueChapter = chapters.reduce((cont, chapter) => (chapter.isNew ? chapter : cont), null)
+    const continueId = continueChapter?.id
+    const onMarkRead = useCallback(() => {
+        if (continueId) dispatch('hideChapter', continueId)
+    }, [dispatch, continueId])
+
+    if (!source) return null
 
     return (
-        <Card style={{userSelect: 'none'}} as={Row} onClick={showDetails}>
+        <Card style={{ userSelect: 'none' }} as={Row} onClick={onOpen}>
             <CardContent>
                 <MangaTitleContainer>
                     <MangaTitle>
@@ -88,11 +93,11 @@ export const MangaCard = memo(({ chapters, sourceId, showDetails, search }) => {
                                         <Link newTab href={continueChapter.url}>
                                             <b>{`Chapter ${continueChapter.chapter}`}</b>
                                         </Link>
-                                        <LockInfo chapter={continueChapter} />
+                                        {continueChapter.lockedUntil > 0 && <LockInfo chapter={continueChapter} />}
 
                                         <CardActionIcon data-title="Mark as seen" left style={{ marginLeft: 'auto' }}>
                                             <ActionLink
-                                                onClick={() => dispatch('hideChapter', continueChapter.id)}
+                                                onClick={onMarkRead}
                                                 style={{ paddingTop: 1, marginBottom: -1 }}
                                             >
                                                 <Eye size={14} />

@@ -69,7 +69,5 @@ test('B17: the supported pages are loaded again after an error', async ({ server
     traffic.restore()
     await popup.openSettings()
     await expect(popup.page.getByText('Supported Pages')).toBeVisible()
-    // B17: SupportedHosts.jsx only sends one request
-    test.fail()
     await expect(popup.page.getByRole('link', { name: 'madara.example', exact: true })).toBeVisible({ timeout: 2000 })
 })

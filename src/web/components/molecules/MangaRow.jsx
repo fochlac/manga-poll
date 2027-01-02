@@ -1,6 +1,8 @@
 import { ExternalLink, Menu, Trash2 } from 'preact-feather'
+import { memo } from 'preact/compat'
+import { useCallback } from 'preact/hooks'
 import styled from 'styled-components'
-import { useDispatch, useSelector } from '../../utils/atom'
+import { useDispatch } from '../../utils/atom'
 import { ActionLink } from '../atoms/ActionLink'
 import { CardActionIcon } from '../atoms/Card'
 import { FlexRow } from '../atoms/Layout'
@@ -11,12 +13,10 @@ import { preventDefault } from '../../utils/events'
 const StyledRow = styled(FlexRow)`
     padding: 4px 4px 4px;
     border-bottom: solid 1px var(--background-off-strong);
-    box-sizing: border-box;
     box-sizing: content-box;
-    margin: 0 8px 2px;
-    flex-shrink: 1;
+    flex-shrink: 0;
     user-select: none;
-    margin: 0 max(calc((100vw - 800px) / 3), 4px) 0 max(8px,calc((100vw - 800px) / 3));
+    margin: 0 max(calc((100vw - 800px) / 3), 4px) 0 max(8px, calc((100vw - 800px) / 3));
 `
 const HideButton = styled(ActionLink)`
     position: absolute;
@@ -28,16 +28,19 @@ const HideButton = styled(ActionLink)`
     top: -7px;
 `
 
-export function MangaRow ({ sourceId, showDetails, search }) {
-    const { source } = useSelector((store) => ({ source: store.sources[sourceId] }))
+export const MangaRow = memo(({ source, sourceId, showDetails }) => {
     const dispatch = useDispatch()
+    const onOpen = useCallback(() => showDetails(sourceId), [showDetails, sourceId])
+    const onDelete = useCallback((e) => {
+        preventDefault(() => dispatch('deleteSource', sourceId))(e)
+    }, [dispatch, sourceId])
 
-    if (!source || search?.length && !source.title.toLowerCase().includes(search.toLowerCase())) return null
+    if (!source) return null
 
     return (
-        <StyledRow as="li" key={sourceId}>
+        <StyledRow as="li">
             <FlexRow style={{ width: '100%', marginRight: 4 }}>
-                <ActionLink onClick={showDetails}>
+                <ActionLink onClick={onOpen}>
                     {source.title}
                 </ActionLink>
             </FlexRow>
@@ -51,10 +54,10 @@ export function MangaRow ({ sourceId, showDetails, search }) {
                     <ExternalLink size={14} />
                 </HideButton>
             </CardActionIcon>
-            <CardActionIcon data-title='Show Details' left style={{ marginLeft: 'auto', width: 18, height: 18, position: 'relative' }}>
+            <CardActionIcon data-title="Show Details" left style={{ marginLeft: 'auto', width: 18, height: 18, position: 'relative' }}>
                 <HideButton
                     style={{ paddingTop: 1, marginBottom: -1 }}
-                    onClick={showDetails}
+                    onClick={onOpen}
                 >
                     <Menu size={14} />
                 </HideButton>
@@ -63,12 +66,11 @@ export function MangaRow ({ sourceId, showDetails, search }) {
                 <HideButton
                     destructive
                     style={{ paddingTop: 1, marginBottom: -1 }}
-                    onClick={preventDefault(() => dispatch('deleteSource', sourceId))}
+                    onClick={onDelete}
                 >
                     <Trash2 size={14} />
                 </HideButton>
             </CardActionIcon>
         </StyledRow>
     )
-}
-
+})

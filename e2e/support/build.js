@@ -7,10 +7,20 @@ const paths = require('./paths')
 function buildClients () {
     const webpack = require('webpack')
     // the config that is used for releases
-    const config = require('../../webpack.config.package')
+    const rawConfig = require('../../webpack.config.package')
+    const defaultDist = path.resolve(paths.root, 'dist')
+    const withOutputPath = (cfg) => {
+        const rel = cfg.output?.path ? path.relative(defaultDist, cfg.output.path) : ''
+        return {
+            ...cfg,
+            context: paths.root,
+            output: { ...cfg.output, path: rel ? path.resolve(paths.clients, rel) : paths.clients }
+        }
+    }
+    const config = Array.isArray(rawConfig) ? rawConfig.map(withOutputPath) : withOutputPath(rawConfig)
 
     return new Promise((resolve, reject) => {
-        webpack({ ...config, context: paths.root, output: { ...config.output, path: paths.clients } }, (error, stats) => {
+        webpack(config, (error, stats) => {
             if (error || stats.hasErrors()) {
                 return reject(error || new Error(stats.toString({ all: false, errors: true })))
             }

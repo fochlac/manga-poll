@@ -13,14 +13,14 @@ async function openConnected (browser, unread = '4') {
     return web
 }
 
-// The service worker takes over with the first load after its installation
-async function installWorker ({ page, tabBadge }) {
-    await page.evaluate(() => navigator.serviceWorker.ready.then(() => null))
-    // currently each address is stored on its own, so the first one with the key can't be used
-    for (const path of ['/', '/feed', '/stories']) {
-        await page.goto(`https://manga.fochlac.com${path}`)
-        await expect.poll(tabBadge).toBe('4')
-    }
+// Wait until the service worker is installed and controlling the page
+async function installWorker ({ page }) {
+    await page.evaluate(async () => {
+        await navigator.serviceWorker.ready
+        if (!navigator.serviceWorker.controller) {
+            await new Promise((resolve) => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }))
+        }
+    })
 }
 
 test('pages have their own address', async ({ server, browser1 }) => {
@@ -80,9 +80,10 @@ test('a new release is used', async ({ server, traffic, browser1 }) => {
     expect(loads).toBeLessThanOrEqual(5)
     await expect.poll(web.tabBadge).toBe('4')
 
-    // and it stays
+    // and it stays, and old caches are removed (B19)
     await web.page.reload()
     await expect(web.page.getByText('Release 2 by Florian Riedel.')).toBeVisible()
+    expect(await web.page.evaluate(() => caches.keys())).toHaveLength(1)
 })
 
 test('the app starts without connection and sends the changes later', async ({ server, api, browser1 }) => {
@@ -93,8 +94,9 @@ test('the app starts without connection and sends the changes later', async ({ s
     await server.stop()
     await browser1.setOffline(true)
 
-    const offline = await browser1.openWeb()
+    const offline = await browser1.openWeb('/stories')
     await expect.poll(offline.tabBadge).toBe('4')
+    await offline.showFeed()
     await offline.markRead('Story AAA', 1)
     await expect.poll(offline.tabBadge).toBe('3')
     await offline.showStories()
@@ -164,13 +166,9 @@ test('B22: a second tab does not remove the chapters of the first one', async ({
 test('B6: an error page is not kept', async ({ server, traffic, browser1 }) => {
     await startServer(server)
     const web = await openConnected(browser1)
-    await web.page.evaluate(() => navigator.serviceWorker.ready.then(() => null))
-    traffic.fail('GET', '/index.js')
-    await web.reload()
-    await expect.poll(() => traffic.requests.some(({ path, status }) => path === '/index.js' && status === 500)).toBe(true)
+    await installWorker(web)
+    traffic.fail('GET', '/site.webmanifest')
+    expect(await web.page.evaluate(() => fetch('/site.webmanifest').then((r) => r.status))).toBe(500)
     traffic.restore()
-    // B6: sw.js stores every response without checking its status
-    test.fail()
-    await web.reload()
-    await expect(web.page.locator('h1')).toHaveText('Manga-Scout', { timeout: 2000 })
+    expect(await web.page.evaluate(() => fetch('/site.webmanifest').then((r) => r.status))).toBe(200)
 })

@@ -4,14 +4,13 @@ import { ToggleSwitch } from '../atoms/ToggleSwitch'
 import { H6, SmallerText } from '../atoms/Typography'
 import { SupportedHosts } from '../molecules/SupportedHosts'
 import styled from 'styled-components'
-import { useState } from 'preact/hooks'
+import { useEffect, useState } from 'preact/hooks'
 import { Fragment } from 'preact'
 import { Button, DestructiveButton } from '../atoms/Button'
 import { FlexColumn, FlexRow } from '../atoms/Layout'
 import { LinkingSection } from '../molecules/LinkingSection'
 import { Overlay } from '../molecules/Overlay'
 import { Alert } from '../atoms/Alert'
-import QrSvg from '@wojtekmaj/react-qr-svg'
 
 const LinkNumber = styled.p`
     margin: 1rem 0;
@@ -21,14 +20,46 @@ const LinkNumber = styled.p`
     font-weight: 700;
     letter-spacing: 2px;
 `
-const StyledQr = styled(QrSvg)`
+const QrContainer = styled.div`
     height: 100px;
+    width: 100px;
+
+    & > svg {
+        height: 100px;
+        width: 100px;
+    }
 `
 const StyledFlexColumn = styled(FlexColumn)`
     width: 100px;
     margin-right: 50px;
     margin-left: 10px;
 `
+
+let cachedQrSvg = null
+function LazyQr ({ value }) {
+    const [QrComp, setQrComp] = useState(() => cachedQrSvg)
+
+    useEffect(() => {
+        if (QrComp) return
+        let active = true
+        import(/* webpackChunkName: "qrcode" */ '@wojtekmaj/react-qr-svg')
+            .then((mod) => {
+                const Comp = mod.default || mod
+                cachedQrSvg = Comp
+                if (active) setQrComp(() => Comp)
+            })
+            .catch(() => {})
+        return () => {
+            active = false
+        }
+    }, [QrComp])
+
+    return (
+        <QrContainer>
+            {QrComp ? <QrComp value={value} /> : null}
+        </QrContainer>
+    )
+}
 
 export function SettingsView ({ hideOverlay, isExtension }) {
     const dispatch = useDispatch()
@@ -62,7 +93,7 @@ export function SettingsView ({ hideOverlay, isExtension }) {
             <div>
                 <H6>Dark Mode</H6>
                 <ToggleSwitch
-                    initialChecked={settings?.dark}
+                    checked={Boolean(settings?.dark)}
                     onChange={(dark) => dispatch('setTheme', dark)}
                     label="Enable Dark Mode"
                 />
@@ -100,7 +131,7 @@ export function SettingsView ({ hideOverlay, isExtension }) {
                             </FlexColumn>
                             {link?.key && (
                                 <StyledFlexColumn>
-                                    <StyledQr value={`https://manga.fochlac.com?link=${link.key}`} />
+                                    <LazyQr value={`https://manga.fochlac.com?link=${link.key}`} />
                                 </StyledFlexColumn>
                             )}
                         </FlexRow>

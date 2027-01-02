@@ -1,150 +1,172 @@
-const webpack = require('webpack')
-const CopyPlugin = require("copy-webpack-plugin")
+const fs = require('fs')
 const path = require('path')
+const webpack = require('webpack')
+const CopyPlugin = require('copy-webpack-plugin')
+const firefoxConfig = require('./webpack.config.ff')
 
-const chromeExtensionPath = './extension_chrome/'
-const firefoxExtensionPath = './extension_firefox/'
-const webappPath = './web/'
+const baseAlias = {
+    react: 'preact/compat',
+    'react-dom/test-utils': 'preact/test-utils',
+    'react-dom': 'preact/compat', // Must be below test-utils
+    'react/jsx-runtime': 'preact/jsx-runtime'
+}
 
-const config = {
+const jsRule = {
+    test: /\.jsx?$/,
+    use: 'babel-loader',
+    exclude: /node_modules/
+}
+
+class WebAssetsPlugin {
+    apply (compiler) {
+        compiler.hooks.thisCompilation.tap('WebAssetsPlugin', (compilation) => {
+            compilation.hooks.processAssets.tap(
+                {
+                    name: 'WebAssetsPlugin',
+                    stage: webpack.Compilation.PROCESS_ASSETS_STAGE_SUMMARIZE
+                },
+                (assets) => {
+                    const indexEntry = compilation.entrypoints.get('index')
+                    const indexFile = indexEntry?.getFiles().find((f) => f.endsWith('.js')) || 'index.js'
+
+                    const templatePath = path.resolve(compiler.context, 'static/web/index.html')
+                    const template = fs.readFileSync(templatePath, 'utf8')
+                    const html = template
+                        .replace(/href="\/?index\.css"/, 'href="/index.css"')
+                        .replace(/src="\/?index\.js"/, `src="/${indexFile}"`)
+                    if (assets['index.html']) {
+                        compilation.updateAsset('index.html', () => new webpack.sources.RawSource(html))
+                    }
+                    else {
+                        compilation.emitAsset('index.html', new webpack.sources.RawSource(html))
+                    }
+
+                    const jsAssets = Object.keys(assets)
+                        .filter((name) => name.endsWith('.js') && name !== 'sw.js' && name !== 'stats.js')
+                        .sort()
+                        .map((name) => `/${name}`)
+                    const precacheUrls = [
+                        '/',
+                        '/index.css',
+                        ...jsAssets,
+                        '/icons/manga-32-half.png',
+                        '/fonts/Montserrat-Regular.woff2',
+                        '/fonts/Montserrat-Medium.woff2',
+                        '/fonts/Montserrat-SemiBold.woff2',
+                        '/fonts/Montserrat-Italic.woff2'
+                    ]
+
+                    if (assets['sw.js']) {
+                        compilation.updateAsset('sw.js', (old) => {
+                            const updated = old.source().toString().replace(/__PRECACHE_URLS__/g, JSON.stringify(precacheUrls))
+                            return new webpack.sources.RawSource(updated)
+                        })
+                    }
+                }
+            )
+        })
+    }
+}
+
+const webConfig = {
+    name: 'web',
     mode: 'development',
     devtool: 'inline-source-map',
     resolve: {
         alias: {
-            "react": "preact/compat",
-            "react-dom/test-utils": "preact/test-utils",
-            "react-dom": "preact/compat",     // Must be below test-utils
-            "react/jsx-runtime": "preact/jsx-runtime"
-        },
-        fallback: {
-            "stream": require.resolve("stream-browserify"),
-            "https": require.resolve("https-browserify"),
-            "http": require.resolve("stream-http"),
-            "zlib": require.resolve("browserify-zlib")
+            ...baseAlias,
+            localforage: path.resolve(__dirname, 'src/web/utils/localforage.js')
         },
         extensions: ['.js', '.jsx', '.ts', '...']
     },
     entry: {
-        preact: {
+        index: {
             import: './src/web/index.js',
-            filename: webappPath + 'index.js'
+            filename: 'index.[contenthash:8].js'
         },
-        bookmark: {
-            import: './src/extension/test-bookmark.js',
-            filename: chromeExtensionPath + 'test-bookmark.js'
-        },
-        content: {
-            import: './src/extension/content-script.js',
-            filename: chromeExtensionPath + 'content-script.js'
-        },
-        popup: {
-            import: './src/extension/popup.js',
-            filename: chromeExtensionPath + 'popup.js'
-        },
-        'ext-sw': {
-            import: './src/extension/service-worker/sw.js',
-            filename: chromeExtensionPath + 'sw.js'
-        },
-        'bookmark-firefox': {
-            import: './src/extension/test-bookmark.js',
-            filename: firefoxExtensionPath + 'test-bookmark.js'
-        },
-        'content-firefox': {
-            import: './src/extension/content-script.js',
-            filename: firefoxExtensionPath + 'content-script.js'
-        },
-        'popup-firefox': {
-            import: './src/extension/popup.js',
-            filename: firefoxExtensionPath + 'popup.js'
-        },
-        'ext-ff-sw': {
-            import: './src/extension/service-worker/sw.js',
-            filename: firefoxExtensionPath + 'sw.js'
-        },
-        'page-sw': {
+        sw: {
             import: './src/web/sw/sw.js',
-            filename: webappPath + 'sw.js'
+            filename: 'sw.js'
         },
         stats: {
             import: './src/web/stats/stats.js',
-            filename: webappPath + 'stats.js'
+            filename: 'stats.js'
         }
     },
     output: {
-        path: path.resolve(__dirname, 'dist')
+        path: path.resolve(__dirname, 'dist', 'web'),
+        chunkFilename: '[name].[contenthash:8].js',
+        publicPath: '/'
     },
     module: {
-        rules: [
-            {
-                test: /\.jsx?$/,
-                use: 'babel-loader',
-                exclude: /node_modules/
-            },
-            {
-                test: /\.css$/,
-                use: [
-                    "style-loader",
-                    {
-                        loader: "css-loader",
-                        options: {
-                            importLoaders: 1,
-                            modules: true,
-                        },
-                    },
-                ],
-            }
-        ]
+        rules: [jsRule]
     },
     plugins: [
         new CopyPlugin({
             patterns: [
                 {
-                    from: "./static/web/*",
-                    to: webappPath + "[name][ext]"
+                    from: './static/web/*',
+                    to: '[name][ext]',
+                    globOptions: {
+                        ignore: ['**/index.html']
+                    }
                 },
                 {
-                    from: "./static/web/fonts/*",
-                    to: webappPath + "/fonts/[name][ext]"
+                    from: './static/web/fonts/*',
+                    to: 'fonts/[name][ext]'
                 },
                 {
-                    from: "./static/web/icons/*",
-                    to: webappPath + "/icons/[name][ext]"
-                },
+                    from: './static/web/icons/*',
+                    to: 'icons/[name][ext]'
+                }
+            ]
+        }),
+        new webpack.DefinePlugin({
+            __SWVERSION__: JSON.stringify(`version_${Date.now()}`)
+        }),
+        new WebAssetsPlugin()
+    ]
+}
+
+const chromeConfig = {
+    name: 'chrome',
+    mode: 'development',
+    devtool: 'inline-source-map',
+    resolve: {
+        alias: baseAlias,
+        extensions: ['.js', '.jsx', '.ts', '...']
+    },
+    entry: {
+        'test-bookmark': './src/extension/test-bookmark.js',
+        'content-script': './src/extension/content-script.js',
+        popup: './src/extension/popup.js',
+        sw: './src/extension/service-worker/sw.js'
+    },
+    output: {
+        path: path.resolve(__dirname, 'dist', 'extension_chrome'),
+        filename: '[name].js',
+        chunkFilename: '[name].js',
+        publicPath: '/'
+    },
+    module: {
+        rules: [jsRule]
+    },
+    plugins: [
+        new CopyPlugin({
+            patterns: [
                 {
                     context: './static/extension/',
-                    from: "**/*",
-                    to: chromeExtensionPath
-                },
-                {
-                    context: './static/extension/',
-                    from: "**/*",
-                    to: firefoxExtensionPath
-                },
-                {
-                    context: './static/extension/',
-                    from: "**/*",
-                    to: firefoxExtensionPath
+                    from: '**/*',
+                    to: '.'
                 },
                 {
                     context: './static/extension_chrome/',
-                    from: "**/*",
-                    to: chromeExtensionPath
-                },
-                {
-                    context: './static/extension_firefox/',
-                    from: "**/*",
-                    to: firefoxExtensionPath
+                    from: '**/*',
+                    to: '.'
                 }
-            ],
-        }),
-        new webpack.DefinePlugin({
-            __SWVERSION__: `"version_${Date.now()}"`,
-            API_BASE_URL: process.env.NODE_ENV !== 'production' ? 'http://localhost:43214' : 'https://manga.fochlac.com'
-        }),
-        new webpack.ProvidePlugin({
-            process: 'process/browser.js',
+            ]
         })
     ]
 }
 
-module.exports = config
+module.exports = [webConfig, chromeConfig, firefoxConfig]

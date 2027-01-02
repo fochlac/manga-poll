@@ -91,7 +91,10 @@ test('scrolling loads all old chapters', async ({ server, browser1 }) => {
     const sources = [aaa]
     const chapters = range(1, 400).map((number) => createChapter(aaa, number, { age: (500 - number) * HOUR }))
     await startServer(server, { sources, chapters: [...chapters, createChapter(aaa, 401, { age: HOUR })] })
-    const popup = await openPopup(browser1, 151)
+    await browser1.connect(ACCOUNT.key)
+    const popup = await browser1.openPopup()
+    await expect(popup.chapter('Story AAA', 401)).toBeVisible()
+    await expect(popup.chapter('Story AAA', 400)).toBeVisible()
     const { page } = popup
     const topLink = page.getByText(/^Top/)
     await expect(topLink).toBeHidden()
@@ -169,8 +172,6 @@ test('B3: an old chapter stays visible after it was opened', async ({ server, br
     expect(await popup.isReadable(popup.chapter('Story AAA', 1))).toBe(true)
     await popup.openChapter('Story AAA', 1)
     expect(await popup.isReadable(popup.chapter('Story AAA', 2))).toBe(true)
-    // B3: ChapterRow.jsx starts the animation of a removed row, but the row stays
-    test.fail()
     expect(await popup.isReadable(popup.chapter('Story AAA', 1))).toBe(true)
 })
 
@@ -187,7 +188,9 @@ test('B20: chapters with the same date are sorted by their number', async ({ ser
 
 test('B21: nothing is requested at the end of a complete list', async ({ server, traffic, browser1 }) => {
     await startServer(server, { chapters: range(1, 40).map((number) => createChapter(aaa, number, { age: (500 - number) * HOUR })) })
-    const popup = await openPopup(browser1, 40)
+    await browser1.connect(ACCOUNT.key)
+    const popup = await browser1.openPopup()
+    await expect(popup.chapter('Story AAA', 40)).toBeVisible()
     const list = popup.page.locator('ul')
     for (let count = 0; count < 5; count++) {
         await list.evaluate((element) => {

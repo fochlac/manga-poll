@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useCallback, useEffect, useState } from 'preact/hooks'
 import { useDispatch, useSelector } from '../../utils/atom'
 import { ActionLink } from '../atoms/ActionLink'
 import styled from 'styled-components'
@@ -24,29 +24,35 @@ const Timer = styled(ActionLink)`
     }
 `
 
+function getRefreshText (fetchTime) {
+    const now = Date.now()
+    const diffToLast = now - (fetchTime?.lastPing ?? 0)
+    if (diffToLast <= 2500) {
+        return 'Refreshed'
+    }
+    const diffToNext = (fetchTime?.nextPing ?? now) - now
+    return `Next refresh: ${Math.max(Math.ceil(diffToNext / 1000), 0)}s`
+}
+
 export function RefreshTimer () {
     const dispatch = useDispatch()
-    const [progress, setProgress] = useState('Next refresh: 0s')
     const fetchTime = useSelector((store) => store.fetchTime)
-    const timer = useRef()
-    useEffect(() => {
-        timer.current = setInterval(() => {
-            const diffToLast = Date.now() - (fetchTime?.lastPing ?? 0)
-            const diffToNext = (fetchTime?.nextPing ?? Date.now()) - Date.now()
-            let text = `Next refresh: ${Math.max(Math.ceil(diffToNext / 1000), 0)}s`
-            if (diffToLast <= 2500) {
-                text = 'Refreshed'
-            }
-            if (text !== progress) {
-                setProgress(text)
-            }
-        }, 50)
+    const [progress, setProgress] = useState(() => getRefreshText(fetchTime))
 
-        return () => clearInterval(timer.current)
-    }, [setProgress, fetchTime, progress])
+    useEffect(() => {
+        const update = () => {
+            const text = getRefreshText(fetchTime)
+            setProgress((prev) => (prev === text ? prev : text))
+        }
+        update()
+        const timer = setInterval(update, 1000)
+        return () => clearInterval(timer)
+    }, [fetchTime])
+
+    const onRefresh = useCallback(() => dispatch('triggerFetch'), [dispatch])
 
     return (
-        <Timer data-before="Refresh now!" onClick={() => dispatch('triggerFetch')}>
+        <Timer data-before="Refresh now!" onClick={onRefresh}>
             {progress}
         </Timer>
     )

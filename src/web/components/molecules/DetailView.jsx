@@ -1,5 +1,6 @@
 import styled from 'styled-components'
 import { getHost } from '../../../common/utils'
+import { API_ADDRESS } from '../../../extension/constants'
 import { ContainedImage } from '../atoms/Image'
 import { FlexColumn, FlexRow } from '../atoms/Layout'
 import { Link } from '../atoms/Link'
@@ -8,15 +9,14 @@ import { Dialog } from './Dialog'
 import { Button, DestructiveButton } from '../atoms/Button'
 import { ButtonBar } from '../atoms/ButtonBar'
 import { useDispatch } from '../../utils/atom'
+import { useVirtualList } from '../../hooks/use-virtual-list'
 import { Fragment } from 'preact'
-import { useEffect, useState } from 'preact/hooks'
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 
 const DetailImageContainer = styled.div`
     max-width: 30%;
-    margin-right: 8px;
-    flex-grow: 0;
     margin-right: 4px;
-    height: calc(100% - 4px);
+    flex-grow: 0;
     background: var(--background-off-strong);
     border-bottom-left-radius: 4px;
     max-height: 200px;
@@ -72,6 +72,7 @@ const ChapterDescription = styled.p`
 const ChapterList = styled.ul`
     padding: 0;
     overflow-y: auto;
+    overflow-anchor: none;
     flex-shrink: 1;
 `
 const TitleContainer = styled.div`
@@ -81,35 +82,63 @@ const TitleContainer = styled.div`
     margin-bottom: 16px;
 
     @media (max-width: 500px) {
-        height: ${({noImage}) => !noImage ? '0' : 'auto'};
-        margin-left: ${({noImage}) => !noImage ? 'min(125px, calc(30vw + 25px))' : '0'};
-        width: ${({noImage}) => !noImage ? 'calc(100% - min(125px, calc(30vw + 5px)))' : 'calc(100% - 32px)'};
-        margin-top: ${({noImage}) => !noImage ? '-120px' : '0'};
-        margin-bottom: ${({noImage}) => !noImage ? '120px' : '8px'};
+        height: ${({ noImage }) => !noImage ? '0' : 'auto'};
+        margin-left: ${({ noImage }) => !noImage ? 'min(125px, calc(30vw + 25px))' : '0'};
+        width: ${({ noImage }) => !noImage ? 'calc(100% - min(125px, calc(30vw + 5px)))' : 'calc(100% - 32px)'};
+        margin-top: ${({ noImage }) => !noImage ? '-120px' : '0'};
+        margin-bottom: ${({ noImage }) => !noImage ? '120px' : '8px'};
         padding-right: 25px;
     }
 `
 const InfoContainer = styled(FlexColumn)`
-    ${({image}) => image ? 'min-height: 204px;' : ''}
+    ${({ image }) => image ? 'min-height: 204px;' : ''}
 
     @media (max-width: 500px) {
         min-height: unset;
     }
 `
 
-export function DetailView ({ onClose, source, urls, small }) {
+const DETAIL_ROW_HEIGHT = 25
+const VIRTUALIZE_THRESHOLD = 60
+
+export function DetailView ({ onClose, source, urls, small, isExtension }) {
     const dispatch = useDispatch()
     const [imageError, setImageError] = useState(false)
+    const listRef = useRef()
 
     useEffect(() => {
         if (source?.id) {
-            dispatch('fetchSourceChapters', source.id)
+            dispatch('fetchSourceChapters', source.id).catch(() => {})
         }
-    }, [source?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+    }, [dispatch, source?.id])
+
+    useEffect(() => {
+        setImageError(false)
+    }, [source?.imageUrl])
+
+    const getChapterKey = useCallback((index) => urls[index]?.id || index, [urls])
+    const { startIndex, endIndex, topPad, bottomPad, onScroll } = useVirtualList({
+        count: urls.length,
+        getKey: getChapterKey,
+        estimatedRowHeight: DETAIL_ROW_HEIGHT,
+        overscan: 10,
+        disabled: urls.length <= VIRTUALIZE_THRESHOLD,
+        containerRef: listRef
+    })
+
+    const handleUnfollow = useCallback(() => {
+        if (source?.id) {
+            dispatch('deleteSource', source.id).then(() => onClose())
+        }
+    }, [dispatch, source?.id, onClose])
 
     if (!source) return null
 
-    const hasImage = (!imageError && source.imageUrl)
+    const imageSrc = source.imageUrl && source.imageUrl.startsWith('/') && (isExtension || small)
+        ? `${API_ADDRESS}${source.imageUrl}`
+        : source.imageUrl
+    const hasImage = Boolean(!imageError && imageSrc)
+    const visibleUrls = urls.slice(startIndex, endIndex)
 
     return (
         <Dialog
@@ -126,20 +155,19 @@ export function DetailView ({ onClose, source, urls, small }) {
             bodyStyle={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', marginTop: -32, height: '100%' }}
         >
             <FlexRow align="flex-start" style={{ marginBottom: 16, flexShrink: 0 }} flip={500}>
-                {
-                    hasImage && (
-                        <DetailImageContainer>
-                            <ContainedImage
-                                size="cover"
-                                src={source.imageUrl}
-                                onError={(e) => setImageError(true)}
-                                style={{ marginRight: 0, border: 'solid 2px var(--background-off-strong)' }}
-                            />
-                        </DetailImageContainer>
-                    )
-                }
+                {hasImage && (
+                    <DetailImageContainer>
+                        <ContainedImage
+                            size="cover"
+                            src={imageSrc}
+                            decoding="async"
+                            onError={() => setImageError(true)}
+                            style={{ marginRight: 0, border: 'solid 2px var(--background-off-strong)' }}
+                        />
+                    </DetailImageContainer>
+                )}
                 <InfoContainer image={hasImage}>
-                    <TitleContainer noImage={imageError || !source.imageUrl}>
+                    <TitleContainer noImage={!hasImage}>
                         <DetailTitle>{source.title}</DetailTitle>
                         <Host>
                             <span>Host: </span>
@@ -156,14 +184,16 @@ export function DetailView ({ onClose, source, urls, small }) {
                     )}
                 </InfoContainer>
             </FlexRow>
-            <ChapterList>
-                {urls.map((chapter) => (
-                    <ChapterRow chapter={chapter} key={chapter.id} />
+            <ChapterList ref={listRef} onScroll={onScroll}>
+                {topPad > 0 && <li style={{ height: topPad, listStyle: 'none' }} aria-hidden="true" data-vspacer="1" />}
+                {visibleUrls.map((chapter) => (
+                    <ChapterRow chapter={chapter} key={chapter.id} keepVisible />
                 ))}
+                {bottomPad > 0 && <li style={{ height: bottomPad, listStyle: 'none' }} aria-hidden="true" data-vspacer="1" />}
             </ChapterList>
             <ButtonBar>
                 <DestructiveButton
-                    onClick={() => dispatch('deleteSource', source.id).then(() => onClose())}
+                    onClick={handleUnfollow}
                     style={{ marginLeft: 'auto' }}
                 >
                     Unfollow

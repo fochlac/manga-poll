@@ -32,9 +32,9 @@ const HeaderImage = styled.img`
 
 export function Header ({ small }) {
     const dispatch = useDispatch()
-    const route = useSelector((store) => store.route)
+    const overlay = useSelector((store) => store.route?.overlay || null)
     const [showX, setShowX] = useState(false)
-    const settingsOpen = route.overlay === SETTINGS
+    const settingsOpen = overlay === SETTINGS
     useOverlayDelay(() => {
         setShowX(settingsOpen)
     }, [settingsOpen])
@@ -50,7 +50,7 @@ export function Header ({ small }) {
                     onMouseDown={() => dispatch('overlay', showX ? '' : SETTINGS)}
                     small
                     light
-                    disabled={route.overlay === IMPRESSUM}
+                    disabled={overlay === IMPRESSUM}
                 >
                     <Settings size={small ? 22 : 24} />
                 </ActionLink>

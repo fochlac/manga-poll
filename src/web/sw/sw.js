@@ -1,37 +1,78 @@
-/* global __SWVERSION__ */
-import 'regenerator-runtime/runtime.js'
+/* global __SWVERSION__, __PRECACHE_URLS__ */
 
-const version = __SWVERSION__ || 0
+const version = __SWVERSION__ || 'v1'
+const PRECACHE_URLS = __PRECACHE_URLS__
 
-self.addEventListener('install', () => self.skipWaiting())
+self.addEventListener('install', (event) => {
+    event.waitUntil(
+        caches.open(version)
+            .then((cache) => Promise.all(
+                PRECACHE_URLS.map((url) =>
+                    fetch(new Request(url, { cache: 'reload' })).then((res) => {
+                        if (!res.ok) {
+                            throw new Error(`Precache failed for ${url}: ${res.status}`)
+                        }
+                        return cache.put(url, res)
+                    })
+                )
+            ))
+            .then(() => self.skipWaiting())
+    )
+})
+
+self.addEventListener('activate', (event) => {
+    event.waitUntil(
+        caches.keys()
+            .then((keys) => Promise.all(keys.filter((key) => key !== version).map((key) => caches.delete(key))))
+            .then(() => self.clients.claim())
+    )
+})
 
 function handleFetch (event) {
+    const req = event.request
+    if (req.method.toLowerCase() !== 'get' || req.url.indexOf('http') !== 0) {
+        return
+    }
+    const url = new URL(req.url)
     if (
-        event.request.url.includes('localhost') ||
-        event.request.url.includes('/api/') ||
-      // Ensure that chrome-extension:// requests don't trigger the default route.
-      event.request.url.indexOf('http') !== 0 ||
-      event.request.method.toLowerCase() !== 'get'
+        url.hostname === 'localhost' ||
+        url.pathname.startsWith('/api/') ||
+        url.pathname === '/sw.js' ||
+        url.pathname === '/stats' ||
+        url.pathname.startsWith('/stats.')
     ) {
         return
     }
-    const req = event.request
 
-    event.respondWith(
-        caches
-            .open(version)
-            .then((cache) => cache.match(req))
-            .then((res) => {
-                if (res) {
-                    return res
-                }
-                return Promise.all([fetch(req.clone()), caches.open(version)])
-                    .then(([res, cache]) => {
-                        cache.put(req.clone(), res.clone())
+    if (req.mode === 'navigate' && url.origin === self.location.origin) {
+        event.respondWith(
+            caches.open(version).then((cache) =>
+                cache.match('/').then((cached) => {
+                    if (cached) return cached
+                    return fetch(req).then((res) => {
+                        if (res && res.ok) {
+                            cache.put('/', res.clone())
+                        }
                         return res
                     })
+                })
+            )
+        )
+        return
+    }
+
+    event.respondWith(
+        caches.open(version).then((cache) =>
+            cache.match(req).then((cached) => {
+                if (cached) return cached
+                return fetch(req).then((res) => {
+                    if (res && res.ok) {
+                        cache.put(req, res.clone())
+                    }
+                    return res
+                })
             })
-            .catch((err) => console.warn(err))
+        )
     )
 }
 
