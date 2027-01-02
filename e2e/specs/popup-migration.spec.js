@@ -99,7 +99,8 @@ test('old addresses of asura and older formats, without account and server', asy
         sync: { uid: 'anon_0123456789abcdefghij', hide },
         local: {
             sources: { asura: source, broken: null },
-            urls: JSON.stringify(Object.fromEntries(urls.map((url) => [url.id, url]))),
+            // one of them is incomplete
+            urls: JSON.stringify(Object.fromEntries([...urls, { id: 'broken' }].map((url) => [url.id, url]))),
             hiddenChapters: JSON.stringify({ [urls[0].id]: true })
         }
     })

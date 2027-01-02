@@ -26,7 +26,8 @@ export function createDB (storage) {
         const { sources, urls: text, ...stores } = await storage.read(LOCAL, {
             sources: [], urls: '[]', ...Object.fromEntries(names.map((name) => [name, '{}']))
         })
-        const urls = Object.values(JSON.parse(text))
+        // some of them are incomplete in real profiles
+        const urls = Object.values(JSON.parse(text)).filter((url) => url?.url && url.chapter)
         await write(LOCAL, {
             hidden: normalizeHidden(Object.assign({}, hidden, ...Object.values(stores).map(JSON.parse)), urls),
             sources: Object.values(sources).filter((source) => source?.id).map(normalizeSource),
@@ -153,6 +154,8 @@ export function createDB (storage) {
 
     // Blocks local changes until the account exists, so none of them gets lost.
     const createLink = (insert) => change(async () => {
+        // double click
+        if (await getLink()) return
         const { key, lastModified } = await insert(await getAccountData())
         await write(LOCAL, { syncState: { key, lastModified, operations: [] } })
         await write(SYNC, { link: { key }, uid: key })
