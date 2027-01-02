@@ -125,6 +125,19 @@ test('the popup offers to follow the series of the current page', async ({ serve
     }
 })
 
+test('the popup also recognizes the series in a tab without content script', async ({ server, browser1 }) => {
+    await server.start({})
+    const { page } = await openReaderPage(browser1, mangaSites.madara.series)
+    // like a tab that was opened before the extension was installed: nobody answers
+    await browser1.context.addInitScript(() => {
+        if (!globalThis.chrome?.tabs) return
+        const sendMessage = chrome.tabs.sendMessage.bind(chrome.tabs)
+        chrome.tabs.sendMessage = (_id, ...args) => sendMessage(2 ** 30, ...args)
+    })
+    const popup = await browser1.openPopupOver(page)
+    await expect(popup.page.getByText('Do you want to start tracking "Solo Hero"?')).toBeVisible()
+})
+
 test.describe('number of requests', () => {
     const FETCH = '/api/urls/fetch'
     const chapters = [1, 2].map((number) => createChapter(aaa, number, { age: (3 - number) * HOUR }))

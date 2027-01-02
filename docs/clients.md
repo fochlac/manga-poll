@@ -224,7 +224,7 @@ Other storage:
 | What | When | Where |
 | --- | --- | --- |
 | Refresh in popup and web tab | Every 60 s while the page is visible, see [below](#opening-the-popup-or-the-web-app) for the first one. If it was due in the background: as soon as the page is visible | `store/atom.js`, `common/schedule.js` |
-| Timer of the schedule | Once per refresh, at most 15 s long in case the computer was asleep | `common/schedule.js` |
+| Timer of the schedule | At most every 15 s, in case the computer was asleep. None while the page is in the background | `common/schedule.js` |
 | Refresh countdown | 50 ms, if there are new chapters | `RefreshTimer.jsx:33` |
 | Alarm `urls` of the extension | 30 s after it was created, then every 5 min | `service-worker/sw.js` |
 | Lock countdown | 30 s per locked row | `hooks/use-lock.js` |
