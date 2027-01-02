@@ -3,6 +3,7 @@ import { useCallback, useMemo, useRef, useState } from 'preact/hooks'
 import styled from 'styled-components'
 import { useDispatch, useSelector } from '../../utils/atom'
 import { useVirtualList } from '../../hooks/use-virtual-list'
+import { ListSpacer } from '../atoms/ListSpacer'
 import { ActionLink } from '../atoms/ActionLink'
 import { CenteredDiv } from '../atoms/CenteredDiv'
 import { ListHeader } from '../atoms/ListHeader'
@@ -148,11 +149,11 @@ export function MangaFeed () {
                             </ActionLink>
                         )}
                     </ListHeader>
-                    {topPad > 0 && <li style={{ height: topPad, listStyle: 'none' }} aria-hidden="true" data-vspacer="1" />}
+                    <ListSpacer height={topPad} />
                     {visibleOld.map((chapter) => (
                         <ChapterRow key={chapter.url} chapter={chapter} showTitle />
                     ))}
-                    {bottomPad > 0 && <li style={{ height: bottomPad, listStyle: 'none' }} aria-hidden="true" data-vspacer="1" />}
+                    <ListSpacer height={bottomPad} />
                 </Fragment>
             )}
         </List>

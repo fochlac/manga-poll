@@ -75,6 +75,7 @@ function createBrowser (syncArea = {}, localArea = {}) {
     const copy = (value) => value === undefined ? value : JSON.parse(JSON.stringify(value))
     const notify = (keys) => listeners.forEach((callback) => setTimeout(() => callback(keys)))
     let modules
+    let failingArea = null
     jest.isolateModules(() => {
         modules = { ...require('../../../src/common/db'), ...require('../../../src/common/sync'), ...require('../../../src/common/api') }
     })
@@ -84,6 +85,7 @@ function createBrowser (syncArea = {}, localArea = {}) {
                 Object.entries(defaults).map(([key, fallback]) => [key, copy(areas[area][key]) ?? fallback])
             ),
             write: async (area, values) => {
+                if (area === failingArea) throw new Error('quota exceeded')
                 Object.assign(areas[area], copy(values))
                 notify(Object.keys(values))
             },
@@ -95,7 +97,7 @@ function createBrowser (syncArea = {}, localArea = {}) {
         })
         return { db, api: modules.API(baseUrl, db), ...modules.createSync(db, modules.API(baseUrl, db)) }
     }
-    return { areas, open }
+    return { areas, open, failWrites: (area) => { failingArea = area } }
 }
 
 async function createLinkedBrowser (syncArea) {
@@ -106,7 +108,28 @@ async function createLinkedBrowser (syncArea) {
     return { ...browser, ...context }
 }
 
+describe('a full synced storage', () => {
+    it('should not lose the read chapters while marking everything as read', async () => {
+        const client = await createLinkedBrowser()
+        await client.db.urls.hide('example.com--a--1')
+        client.failWrites('sync')
+        await expect(client.db.urls.hideAll()).rejects.toThrow('quota')
+        await wait(20)
+        expect(client.areas.local.hidden).toEqual({ 'example.com--a--1': true })
+    })
+})
+
 describe('unfollowing stories', () => {
+    it('should not count as loaded if it happens during a refresh', async () => {
+        const client = await createLinkedBrowser()
+        latency = 30
+        const refresh = client.refresh()
+        await wait(150)
+        await client.db.sources.delete('a')
+        await refresh
+        expect(client.areas.local.lastRefresh.sourceIds).toEqual(['b', 'c', 'd', 'e', 'f'])
+    })
+
     it('should remove the story and its chapters everywhere', async () => {
         const client = await createLinkedBrowser()
         await client.db.sources.delete('a')

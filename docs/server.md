@@ -134,7 +134,7 @@ Handlers are not protected against rejected promises. Express 4 ignores them, an
 | Files | `Cache-Control` |
 | --- | --- |
 | Names with a hash, for example `app.0123abcd.js` | `public, max-age=31536000, immutable` |
-| All other files, and `index.html` for unknown addresses | `no-cache`: the browser asks with the `ETag` and gets `304` |
+| All other files, and `index.html` for unknown addresses without the extension of a file (missing files: `404`) | `no-cache`: the browser asks with the `ETag` and gets `304` |
 | Covers | `public, max-age=2592000` |
 
 The build doesn't create names with a hash yet.
@@ -686,7 +686,6 @@ Missing numbers were fixed.
 | Q8 | `link-storage.ts` | When a source is deleted, accounts that stored it with an old id aren't marked as changed | Read |
 | Q9 | `link-controller.ts` | `sync` answers unknown ids at once with `404`. This shows which ids exist, and avoids the delay | Run |
 | Q11 | `parse-madara.ts:253-274` | If `admin-ajax.php` answers with an empty page and `200`, the third way isn't tried | Read |
-| Q13 | `index.ts` | Missing files and covers return the start page with `200` | Run |
 | Q15 | `link-storage.ts` | Deleted accounts, unused sources, old chapters, covers and `allTime` are never removed. The files only grow | Read |
 
 The admin password and the browserless token in the source code are listed in [requirements.md](requirements.md#known-issues-not-changed).

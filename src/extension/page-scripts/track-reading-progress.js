@@ -43,8 +43,9 @@ export function trackProgress (url, source) {
 
         let scrollevents = 0
         let skip = false
-        addEventListener('scroll', () => {
-            if (!skip) {
+        // events created by scripts of the page don't count
+        addEventListener('scroll', ({ isTrusted }) => {
+            if (!skip && isTrusted) {
                 skip = true
                 const page = document.documentElement
                 if (scrollevents > 10 || page.scrollHeight > window.visualViewport.height * 4 && page.scrollTop / page.scrollHeight > 0.5) {
@@ -62,7 +63,8 @@ export function trackProgress (url, source) {
         }, {passive: true, capture: true})
 
         let clickevents = 0
-        addEventListener('click', () => {
+        addEventListener('click', ({ isTrusted }) => {
+            if (!isTrusted) return
             if (clickevents > 10) {
                 markReadOnce()
                 if (typeof hide === 'function') {

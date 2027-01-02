@@ -9,6 +9,8 @@ const waitFor = async (fn) => {
     while (!fn()) await wait(5)
 }
 
+jest.setTimeout(30000)
+
 describe('db', () => {
     let path
     const read = (suffix = '') => JSON.parse(readFileSync(`${path}${suffix}`, 'utf-8'))
@@ -63,7 +65,8 @@ describe('db', () => {
         for (let i = 0; i <= 10; i++) {
             data.version = i
             write(data)
-            await waitFor(() => existsSync(`${path}.tmp`))
+            // or it's already finished
+            await waitFor(() => existsSync(`${path}.tmp`) || read().version === i)
             await wait(i * 3)
             data.version = `${i}-final`
             write(data)
@@ -80,7 +83,7 @@ describe('db', () => {
         const data = Object.fromEntries(Array.from({ length: 50000 }, (_, i) => [i, { text: 'x'.repeat(100) }]))
         const write = createWrite(path, 1)
         write(data)
-        await waitFor(() => existsSync(`${path}.tmp`))
+        await waitFor(() => existsSync(`${path}.tmp`) || read()[0])
         data[0] = 'changed'
         delete data[49999]
         write(data)

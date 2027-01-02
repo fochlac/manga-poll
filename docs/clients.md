@@ -150,7 +150,6 @@ The repository has no automated release for Firefox or the web app. The server s
 - **The selector of the first render is kept.** It must not depend on props that change. `MangaCard` and `MangaRow` only work because their `key` is the source id.
 - Listeners run in the order in which the components were first rendered, so parents come first. A render by the parent cancels the pending update of the child.
 - Unchanged data keeps its identity: `sources[id]`, the chapters and the lists `newUrls` and `oldUrls` are the same objects as before if they didn't change, and `atom.set` is only called for changed values. Never modify them.
-- `MangaCard` uses `memo`, but it has no effect: `chapters` and `showDetails` are new on each render.
 - The `Router` renders the view again when an overlay opens or closes.
 
 ## Storage
@@ -228,7 +227,7 @@ Other storage:
 | --- | --- | --- |
 | Refresh in popup and web tab | Every 60 s while the page is visible, see [below](#opening-the-popup-or-the-web-app) for the first one. If it was due in the background: as soon as the page is visible | `store/atom.js`, `common/schedule.js` |
 | Timer of the schedule | At most every 15 s, in case the computer was asleep. None while the page is in the background | `common/schedule.js` |
-| Refresh countdown | 50 ms, if there are new chapters | `RefreshTimer.jsx:33` |
+| Refresh countdown | 1 s, if there are new chapters | `RefreshTimer.jsx:33` |
 | Alarm `urls` of the extension | 30 s after it was created, then every 5 min | `service-worker/sw.js` |
 | Lock countdown | 30 s per locked row | `hooks/use-lock.js` |
 | Request timeout | 30 s | `common/api.js` |
@@ -448,6 +447,9 @@ A refactoring must keep these. See also [Accounts and sync](requirements.md#acco
 18. `urls` is never written without a new `urlsVersion`.
 19. Chapters are only dropped by a refresh if no page shows them.
 20. The account key is only given to the exact origin of the web app.
+21. Content scripts ignore events created by scripts of the page (`isTrusted`).
+22. The spacers of virtualised lists (`ListSpacer`) are always rendered, also without height.
+23. "Hide all" stores `hide` before it empties `hidden`, because the browser can reject the first write.
 
 ## Notes for tests
 

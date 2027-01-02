@@ -45,7 +45,7 @@ test.describe('static files, covers, errors, and middleware', () => {
 
     test('only files with a hash in their name are cached without asking again', async ({ server, api }) => {
         await server.start()
-        for (const file of ['/', '/stats.html', '/sw.js', '/index.js', '/index.css']) {
+        for (const file of ['/', '/stats.html', '/sw.js', '/stats.js', '/index.css']) {
             const first = await api.raw('GET', file)
             expect(first.headers['cache-control']).toBe('no-cache')
             const second = await api.raw('GET', file, { headers: { 'If-None-Match': first.headers.etag } })
@@ -83,11 +83,12 @@ test.describe('static files, covers, errors, and middleware', () => {
         // PNG magic header
         expect(cover.buffer.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]))
 
-        // Oddity Q13 (docs/server.md): missing cover under /images falls through to index.html with 200.
-        const missing = await api.raw('GET', '/images/nonexistent-cover.png')
-        expect(missing.status).toBe(200)
-        expect(missing.headers['content-type']).toContain('text/html')
-        expect(missing.headers['cache-control']).toBe('no-cache')
+        // missing files aren't answered with the start page
+        for (const path of ['/images/nonexistent-cover.png', '/index.00000000.js']) {
+            const missing = await api.raw('GET', path)
+            expect(missing.status).toBe(404)
+            expect(missing.headers['cache-control']).toBe('no-cache')
+        }
     })
 
     test('supports gzip compression, CORS preflight, and rejects malformed JSON', async ({ server, api }) => {

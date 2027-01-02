@@ -10,6 +10,7 @@ import { Button, DestructiveButton } from '../atoms/Button'
 import { ButtonBar } from '../atoms/ButtonBar'
 import { useDispatch } from '../../utils/atom'
 import { useVirtualList } from '../../hooks/use-virtual-list'
+import { ListSpacer } from '../atoms/ListSpacer'
 import { Fragment } from 'preact'
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 
@@ -185,11 +186,11 @@ export function DetailView ({ onClose, source, urls, small, isExtension }) {
                 </InfoContainer>
             </FlexRow>
             <ChapterList ref={listRef} onScroll={onScroll}>
-                {topPad > 0 && <li style={{ height: topPad, listStyle: 'none' }} aria-hidden="true" data-vspacer="1" />}
+                <ListSpacer height={topPad} />
                 {visibleUrls.map((chapter) => (
                     <ChapterRow chapter={chapter} key={chapter.id} keepVisible />
                 ))}
-                {bottomPad > 0 && <li style={{ height: bottomPad, listStyle: 'none' }} aria-hidden="true" data-vspacer="1" />}
+                <ListSpacer height={bottomPad} />
             </ChapterList>
             <ButtonBar>
                 <DestructiveButton

@@ -3,6 +3,7 @@ import { Fragment } from 'preact'
 import styled from 'styled-components'
 import { useSelector } from '../../utils/atom'
 import { useVirtualList } from '../../hooks/use-virtual-list'
+import { ListSpacer } from '../atoms/ListSpacer'
 import { DetailView } from '../molecules/DetailView'
 import { MangaCard } from '../molecules/MangaCard'
 import { FieldGroup, InputField, SelectField } from '../molecules/InputField'
@@ -171,9 +172,6 @@ export function MangaList ({ small, isExtension }) {
     const handleListType = useCallback(() => setListType(TYPE.LIST), [setListType])
 
     const visibleSources = filteredSources.slice(startIndex, endIndex)
-    const spacerStyle = isCard
-        ? { gridColumn: '1 / -1', listStyle: 'none' }
-        : { listStyle: 'none', flexShrink: 0 }
 
     return (
         <Fragment>
@@ -196,7 +194,7 @@ export function MangaList ({ small, isExtension }) {
                 </FieldGroup>
             </Bar>
             <List ref={listRef} onScroll={onScroll} type={isCard ? 'grid' : 'flex'}>
-                {topPad > 0 && <li style={{ ...spacerStyle, height: topPad }} aria-hidden="true" data-vspacer="1" />}
+                <ListSpacer height={topPad} />
                 {visibleSources.map((source) => (
                     <ListComponent
                         source={source}
@@ -206,7 +204,7 @@ export function MangaList ({ small, isExtension }) {
                         showDetails={handleShowDetails}
                     />
                 ))}
-                {bottomPad > 0 && <li style={{ ...spacerStyle, height: bottomPad }} aria-hidden="true" data-vspacer="1" />}
+                <ListSpacer height={bottomPad} />
             </List>
             {detailSource && (
                 <DetailView

@@ -1,4 +1,5 @@
 const { test, expect, ACCOUNT, DAY, HOUR, createAccount, createChapter, createSource } = require('../support')
+const { createReaderPage } = require('../support/pages')
 
 const ids = ['aaa', 'bbb', 'ccc', 'ddd', 'eee']
 const sources = ids.map((id) => createSource(id))
@@ -39,7 +40,7 @@ test('connecting with the key replaces the local data', async ({ server, api, si
     await startServer(server)
     const series = sites.madara.addSeries({ slug: 'local-story', chapters: [1] })
     const page = await browser1.openPage(series.url)
-    await page.getByText('Track Updates').dispatchEvent('click')
+    await createReaderPage(page).follow()
     const popup = await browser1.openPopup()
     await popup.showStories()
     await expect.poll(popup.stories).toEqual(['Local Story'])
@@ -56,7 +57,7 @@ test('following a series on its page', async ({ server, api, sites, browser1 }) 
     const series = sites.madara.addSeries({ slug: 'my-story', chapters: [{ number: 1, age: 2 * HOUR }, { number: 2, age: HOUR }] })
 
     const page = await browser1.openPage(series.url)
-    await page.getByText('Track Updates').dispatchEvent('click')
+    await createReaderPage(page).follow()
     await expect(page.getByText('Track Updates')).toBeHidden()
 
     await expect.poll(async () => (await api.account()).sources.map(({ title }) => title)).toEqual([...titles(...ids), 'My Story'])
@@ -73,14 +74,14 @@ test('a series is not added if the server is unavailable', async ({ server, site
     await page.getByText('Track Updates').waitFor({ state: 'attached' })
 
     await server.stop()
-    await page.getByText('Track Updates').dispatchEvent('click')
+    await createReaderPage(page).follow()
     await expect(page.getByText('Retry', { exact: true })).toBeAttached()
     await expect(page.getByText(/^Unable to create bookmark/)).toBeAttached()
     await popup.showStories()
     expect(await popup.stories()).toEqual(titles(...ids))
 
     await server.start()
-    await page.getByText('Retry', { exact: true }).dispatchEvent('click')
+    await createReaderPage(page).repeat()
     await expect.poll(popup.stories).toEqual(['My Story', ...titles(...ids)])
 })
 

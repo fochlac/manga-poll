@@ -10,13 +10,20 @@ function createReaderPage (page) {
     // position in percent of the page
     const scrollTo = (percent) => page.evaluate((percent) => window.scrollTo(0, document.documentElement.scrollHeight * percent / 100), percent)
     let position = 55
+    // The banner slides into the page while the mouse is over its logo. Clicks of scripts are ignored by the extension.
+    const clickInBanner = async (locator) => {
+        await page.bringToFront()
+        const logo = await page.locator('img[src$="/android-chrome-144x144.png"]').boundingBox()
+        await page.mouse.move(Math.min(logo.x + logo.width / 2, page.viewportSize().width - 4), logo.y + logo.height / 2)
+        await locator.click()
+    }
 
     return {
         page,
         banner: page.getByText(BANNER, { exact: true }),
         retry: page.getByText('Retry', { exact: true }),
-        // The banner is outside of the visible area until the mouse is over it
-        follow: () => page.getByText(BANNER, { exact: true }).dispatchEvent('click'),
+        follow: () => clickInBanner(page.getByText(BANNER, { exact: true })),
+        repeat: () => clickInBanner(page.getByText('Retry', { exact: true })),
         // "Solo Hero - Ch. 4", empty if nothing was marked as read
         async marked () {
             const [text] = await page.getByText(/^Marked .* as read\.$/).allInnerTexts()

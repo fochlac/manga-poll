@@ -18,6 +18,7 @@ import { flushWrites } from './utils/db'
 
 // Clients ask for almost everything again, but they have a copy of it. Files with a hash in their name never change.
 const HASHED_FILE = /\.[0-9a-f]{8,}\.\w+$/
+const FILE = /\.(js|css|json|map|webmanifest|woff2?|ico|svg|png|jpe?g|gif|webp|avif)$/i
 const REVALIDATE = 'no-cache'
 const webFolder = resolve(__dirname, '../../dist/web')
 
@@ -46,8 +47,12 @@ app.get('/api/*', (_req, res) => {
     })
 })
 
-app.get('/*', (_req, res) => {
+app.get('/*', (req, res) => {
     res.set('Cache-Control', REVALIDATE)
+    // the start page instead of a missing script would be stored by the service worker of the web app
+    if (FILE.test(req.path)) {
+        return res.sendStatus(404)
+    }
     res.status(200).sendFile(resolve(webFolder, 'index.html'))
 })
 

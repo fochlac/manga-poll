@@ -27,6 +27,14 @@ export function useVirtualList ({
     const prevTotalRowsRef = useRef(0)
     const lastScrollTopRef = useRef(0)
 
+    // Preact moves rows if other rows in front of them are removed, which takes the focus away
+    const focused = containerRef.current?.contains(document.activeElement) ? document.activeElement : null
+    useLayoutEffect(() => {
+        if (focused?.isConnected && document.activeElement !== focused) {
+            focused.focus({ preventScroll: true })
+        }
+    })
+
     const getCols = useCallback((el) => {
         if (!minColumnWidth) return 1
         if (el) {

@@ -200,10 +200,9 @@ export function createDB (storage) {
         const until = [...oldUrls, ...newUrls].reduce((latest, { created }) => Math.max(latest, created || 0), 0) + 1
         if (until <= hide) return
 
-        await Promise.all([
-            write(SYNC, { hide: until }),
-            writeWithOperation({ hidden: {} }, markAllRead(until), syncState)
-        ])
+        // one after the other: the browser can reject the first one (limit for synced data), and then "hidden" is still needed
+        await write(SYNC, { hide: until })
+        await writeWithOperation({ hidden: {} }, markAllRead(until), syncState)
     }
 
     function hideUrl (id) {
@@ -235,7 +234,8 @@ export function createDB (storage) {
             const replaced = new Set(freshUrls.map(({ sourceId }) => sourceId).filter((id) => !requested.has(id)))
             const urls = normalizeUrls([...(prune ? [] : parse(current, [])), ...freshUrls])
                 .filter(({ sourceId }) => tracked.has(sourceId) || replaced.has(sourceId))
-            const values = refresh ? { lastRefresh: refresh } : {}
+            // without the series that were unfollowed in the meantime, they have to be loaded again if they are followed again
+            const values = refresh ? { lastRefresh: { ...refresh, sourceIds: refresh.sourceIds.filter((id) => tracked.has(id)) } } : {}
             const text = JSON.stringify(urls)
             if (text !== current || !isCurrentSchema(urlsVersion)) {
                 Object.assign(values, createUrlValues(urls, text))

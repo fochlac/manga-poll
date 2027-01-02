@@ -221,7 +221,8 @@ export function renderBookmark (result) {
 
     div.addEventListener('click', (e) => {
         const closestSubmit = e.target.closest(`.${id4}`)
-        if (closestSubmit) {
+        // not for clicks created by scripts of the page
+        if (closestSubmit && e.isTrusted) {
             div.classList.add(id6)
             div.classList.remove(errorId)
             error.textContent = ''

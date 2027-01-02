@@ -115,6 +115,67 @@ test('the details show all chapters', async ({ server, traffic, browser1 }) => {
     await expect(popup.details).toBeHidden()
 })
 
+test('large lists stay filled while scrolling in both directions', async ({ server, browser1 }) => {
+    const sources = range(1, 80).map((number) => createSource(`s${number}`, { title: `Large ${String(number).padStart(3, 0)}` }))
+    const chapters = sources.flatMap((source, index) => range(1, index ? 1 : 300).map((number) => createChapter(source, number, { age: (index + 2) * DAY - number })))
+    await startServer(server, { sources, chapters })
+    await browser1.connect(ACCOUNT.key)
+    const popup = await browser1.openPopup()
+    const { page } = popup
+    // scrolls with the mouse wheel down and back, returns the steps in which the middle of the list was empty
+    const getGaps = async (selector) => {
+        const row = page.locator(selector).first()
+        await expect(row).toBeVisible()
+        const list = await row.evaluateHandle((element) => element.closest('ul'))
+        const box = await list.asElement().boundingBox()
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+        const gaps = []
+        // small steps, otherwise it jumps over the critical places
+        for (const [direction, distance, count] of [[1, 120, 40], [-1, 120, 45]]) {
+            for (let step = 0; step < count; step++) {
+                await page.mouse.wheel(0, direction * distance)
+                await page.waitForTimeout(70)
+                const isFilled = await list.evaluate((element) => {
+                    const { top, height } = element.getBoundingClientRect()
+                    return [...element.children].some((row) => {
+                        const rect = row.getBoundingClientRect()
+                        return !row.hasAttribute('aria-hidden') && rect.top < top + height / 2 + 100 && rect.bottom > top + height / 2 - 100
+                    })
+                })
+                if (!isFilled) gaps.push(`${direction > 0 ? 'down' : 'up'} ${step}`)
+            }
+        }
+        return gaps
+    }
+    await popup.showCards()
+    expect.soft(await getGaps('li h5')).toEqual([])
+    await popup.showStories()
+    expect.soft(await getGaps('li [data-title^="Unfollow "]')).toEqual([])
+    await popup.openDetails('Large 001')
+    await expect.poll(async () => (await popup.detailChapters()).length).toBeGreaterThan(20)
+    expect(await getGaps('aside li a')).toEqual([])
+})
+
+test('the keyboard reaches all series of a large list', async ({ server, browser1 }) => {
+    const sources = range(1, 150).map((number) => createSource(`s${number}`, { title: `Large ${String(number).padStart(3, 0)}` }))
+    await startServer(server, { sources, chapters: sources.map((source, index) => createChapter(source, 1, { age: (index + 1) * HOUR })) })
+    await browser1.connect(ACCOUNT.key)
+    const { page, showStories } = await browser1.openPopup()
+    await showStories()
+    await expect(page.getByText('Large 001', { exact: true })).toBeVisible()
+    const getFocused = () => page.evaluate(() => document.activeElement.closest('li')?.textContent.match(/Large \d+/)?.[0])
+    await page.getByPlaceholder('Search').focus()
+    for (let count = 0; count < 10 && await getFocused() !== 'Large 001'; count++) {
+        await page.keyboard.press('Tab')
+    }
+    const focused = new Set()
+    for (let name = await getFocused(); name && focused.size < 150; name = await getFocused()) {
+        focused.add(name)
+        await page.keyboard.press('Tab')
+    }
+    expect([...focused]).toEqual(sources.map(({ title }) => title))
+})
+
 test('all series of a large account can be reached', async ({ server, browser1 }) => {
     const sources = range(1, 200).map((number) => createSource(`s${number}`, { title: `Large ${String(number).padStart(3, 0)}` }))
     const titles = sources.map(({ title }) => title)
