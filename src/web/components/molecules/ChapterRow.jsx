@@ -7,10 +7,10 @@ import { ActionLink } from '../atoms/ActionLink'
 import { CardActionIcon } from '../atoms/Card'
 import { FlexRow } from '../atoms/Layout'
 import { Link } from '../atoms/Link'
-import { useCallback, useEffect } from 'preact/hooks'
+import { RowAction } from '../atoms/RowAction'
+import { useState } from 'preact/hooks'
 import { fadeShrinkAnimation, rotation } from '../atoms/animations'
-import { useLock } from '../../hooks/use-lock'
-import { useSafeState } from '../../hooks/use-safe-state'
+import { isLocked } from '../../../common/utils'
 import { LockInfo } from './LockInfo'
 
 const StyledRow = styled(FlexRow)`
@@ -19,11 +19,8 @@ const StyledRow = styled(FlexRow)`
     box-sizing: content-box;
     margin: 0 8px 2px;
     width: calc(100% - 24px);
-    flex-shrink: 1;
     user-select: none;
-    opacity: 1;
-    ${({ hide }) => hide ? fadeShrinkAnimation : ''};
-    animation-duration: 1s;
+    ${({ hide }) => hide && fadeShrinkAnimation}
 `
 const ActionBadge = styled(ActionLink)`
     background: var(--brand);
@@ -39,15 +36,6 @@ const ActionBadge = styled(ActionLink)`
     align-items: center;
     justify-content: center;
 `
-const HideButton = styled(ActionLink)`
-    position: absolute;
-    height: 30px;
-    width: 30px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    top: -7px;
-`
 const LoaderAnimated = styled(Loader)`
     ${rotation};
 `
@@ -61,67 +49,38 @@ const Time = styled.small`
     font-style: italic;
 `
 
-export const ChapterRow = memo(({ chapter, showTitle, isNew, chapters, onExpand, sourceId, keepVisible }) => {
+export const ChapterRow = memo(({ chapter, isNew, showTitle, count = 1, onExpand, keepVisible }) => {
     const dispatch = useDispatch()
-    const [hide, setHide] = useSafeState(false)
+    const [isMarked, setMarked] = useState(false)
+    const isHiding = isNew && isMarked
 
-    const locked = useLock(chapter)
-    const newChap = Boolean(chapter.isNew || isNew)
-
-    useEffect(() => {
-        if (!newChap) setHide(false)
-    }, [newChap, chapter.id, setHide])
-
-    const hideChapter = useCallback(async () => {
-        setHide(true)
-        try {
-            await dispatch('hideChapter', chapter.id)
-            if (keepVisible) {
-                setHide(false)
-            }
-        }
-        catch (err) {
-            setHide(false)
-        }
-    }, [dispatch, chapter.id, keepVisible, setHide])
-
-    const handleExpand = useCallback(() => {
-        if (onExpand) onExpand(sourceId)
-    }, [onExpand, sourceId])
-
-    const shouldShrink = hide && !keepVisible && (typeof chapters !== 'number' || chapters <= 1)
+    const markRead = () => {
+        setMarked(true)
+        dispatch('hideChapter', chapter.id)
+    }
 
     return (
-        <StyledRow as="li" hide={shouldShrink}>
+        <StyledRow as="li" hide={isHiding && !keepVisible && count === 1}>
             <FlexRow style={{ width: '100%', marginRight: 4 }}>
-                <Link onClick={newChap && !locked ? hideChapter : undefined} newTab href={chapter.url}>
+                <Link onClick={() => isNew && !isLocked(chapter) && markRead()} newTab href={chapter.url}>
                     {showTitle ? `${chapter.title} - ` : ''}
                     <wbr />
                     {`Ch. ${chapter.chapter}`}
                 </Link>
                 <Spacer />
                 <wbr />
-                {typeof chapters === 'number' && chapters > 1 && (
-                    <ActionBadge onClick={handleExpand}>
-                        +{chapters}
-                    </ActionBadge>
-                )}
+                {count > 1 && <ActionBadge onClick={onExpand}>+{count}</ActionBadge>}
                 <wbr />
-                {chapter.lockedUntil > 0 && <LockInfo chapter={chapter} />}
+                <LockInfo chapter={chapter} />
                 <Time>{formatTime(chapter.created)}</Time>
             </FlexRow>
-            {(newChap && !hide) && (
-                <CardActionIcon data-title="Mark as seen" left style={{ marginLeft: 2, width: 18, height: 18, position: 'relative' }}>
-                    <HideButton
-                        onClick={hideChapter}
-                        style={{ paddingTop: 1, marginBottom: -1 }}
-                    >
-                        <Eye size={14} />
-                    </HideButton>
-                </CardActionIcon>
+            {isNew && !isMarked && (
+                <RowAction title="Mark as seen" onClick={markRead}>
+                    <Eye size={14} />
+                </RowAction>
             )}
-            {hide && (
-                <CardActionIcon style={{ marginLeft: 4, width: 18, height: 18, flexShrink: 0, marginRight: -2 }}>
+            {isHiding && (
+                <CardActionIcon style={{ width: 18, height: 18, margin: '-1px -2px -1px 2px' }}>
                     <LoaderAnimated size={14} />
                 </CardActionIcon>
             )}

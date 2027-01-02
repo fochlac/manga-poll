@@ -17,7 +17,7 @@ export const ChapterRowSimple = memo(({ chapter }) => {
             <Link newTab href={chapter.url}>
                 <b>{`Chapter ${chapter.chapter}`}</b>
             </Link>
-            {chapter.lockedUntil > 0 && <LockInfo chapter={chapter} />}
+            <LockInfo chapter={chapter} />
             <Time>{formatTime(chapter.created)}</Time>
         </FlexRow>
     )

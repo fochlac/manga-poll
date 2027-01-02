@@ -1,22 +1,78 @@
 import { ExternalLink, Eye, MoreVertical } from 'preact-feather'
-import { Fragment } from 'preact'
 import { memo } from 'preact/compat'
-import { useCallback } from 'preact/hooks'
 import styled from 'styled-components'
 import { getHost } from '../../../common/utils'
 import { useDispatch } from '../../utils/atom'
 import { ActionLink } from '../atoms/ActionLink'
-import { Card, CardActionIcon, CardContent } from '../atoms/Card'
-import { CardMenu, CardMenuItem, CardTitle, CardTitleContainer, CardTitleText } from '../atoms/CardTitle'
+import { CardActionIcon } from '../atoms/Card'
 import { FlexColumn, FlexRow } from '../atoms/Layout'
 import { Link } from '../atoms/Link'
 import { Label } from '../atoms/Typography'
 import { ChapterRowSimple } from './ChapterRowSimple'
 import { LockInfo } from './LockInfo'
 
-const Row = styled.li`
+const Card = styled.li`
+    display: flex;
+    box-shadow: 0px 3px 2px -1px rgb(0 0 0 / 20%), 0px 1px 2px 1px rgb(0 0 0 / 14%), 0px 1px 4px 1px rgb(0 0 0 / 12%);
+    background: var(--background-off);
+    width: calc(100% - 16px);
+    margin: 4px 8px 12px;
+    cursor: pointer;
+    user-select: none;
+`
+const Content = styled.div`
+    display: flex;
+    flex-direction: column;
+    flex-grow: 1;
+    padding-right: 16px;
+    padding-left: 16px;
+    overflow: hidden;
+`
+const Header = styled.div`
     display: flex;
     justify-content: space-between;
+    width: calc(100% + 16px);
+    margin-right: -16px;
+`
+const Title = styled.div`
+    margin: 8px 0;
+    font-size: 18px;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    max-width: calc(100% - 30px);
+`
+const TitleText = styled.h5`
+    margin: 0;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    white-space: nowrap;
+    cursor: default;
+
+    @media (max-width: 350px) {
+        white-space: normal;
+    }
+`
+const MenuIcon = styled.div`
+    height: 30px;
+    min-width: 30px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+
+    &:hover {
+        background: rgb(0 0 0 / 10%);
+    }
+    &:active {
+        background: rgb(0 0 0 / 15%);
+    }
+`
+const Body = styled(FlexColumn)`
+    height: 100%;
+
+    @media (max-width: 350px) {
+        padding-left: 8px;
+    }
 `
 const ChapterInfo = styled(FlexColumn)`
     white-space: nowrap;
@@ -28,41 +84,18 @@ const ChapterInfo = styled(FlexColumn)`
         margin-top: 0px !important;
     }
 `
-const MangaTitleContainer = styled(CardTitleContainer)`
-    max-width: calc(100% + 16px);
-`
-const MangaTitle = styled(CardTitle)`
-    max-width: calc(100% - 30px);
-`
-const MangaTitleText = styled(CardTitleText)`
-    @media (max-width: 350px) {
-        white-space: normal;
-    }
-`
-const MangaCardContent = styled(FlexColumn)`
-    @media (max-width: 350px) {
-        padding-left: 8px;
-    }
-`
 
-export const MangaCard = memo(({ chapters, source, sourceId, showDetails }) => {
+export const MangaCard = memo(({ chapters, source, showDetails }) => {
     const dispatch = useDispatch()
-    const onOpen = useCallback(() => showDetails(sourceId), [showDetails, sourceId])
-
-    const continueChapter = chapters.reduce((cont, chapter) => (chapter.isNew ? chapter : cont), null)
-    const continueId = continueChapter?.id
-    const onMarkRead = useCallback(() => {
-        if (continueId) dispatch('hideChapter', continueId)
-    }, [dispatch, continueId])
-
-    if (!source) return null
+    const newChapters = chapters.filter(({ isNew }) => isNew)
+    const continueChapter = newChapters[newChapters.length - 1]
 
     return (
-        <Card style={{ userSelect: 'none' }} as={Row} onClick={onOpen}>
-            <CardContent>
-                <MangaTitleContainer>
-                    <MangaTitle>
-                        <MangaTitleText title={source.title}>{source.title}</MangaTitleText>
+        <Card onClick={() => showDetails(source.id)}>
+            <Content>
+                <Header>
+                    <Title>
+                        <TitleText title={source.title}>{source.title}</TitleText>
                         <CardActionIcon
                             as={Link}
                             href={source.url}
@@ -72,41 +105,32 @@ export const MangaCard = memo(({ chapters, source, sourceId, showDetails }) => {
                         >
                             <ExternalLink size={18} />
                         </CardActionIcon>
-                    </MangaTitle>
-                    <CardMenu>
-                        <CardMenuItem>
-                            <MoreVertical size={20} />
-                        </CardMenuItem>
-                    </CardMenu>
-                </MangaTitleContainer>
-                <MangaCardContent align="flex-start" style={{ height: '100%' }}>
+                    </Title>
+                    <MenuIcon>
+                        <MoreVertical size={20} />
+                    </MenuIcon>
+                </Header>
+                <Body align="flex-start">
                     <ChapterInfo align="stretch">
-                        {continueChapter ? (
-                            <FlexColumn
-                                align="flex-start"
-                                justify="flex-start"
-                                style={{ marginBottom: 8, marginTop: -24 }}
-                            >
+                        {continueChapter && (
+                            <FlexColumn align="flex-start" style={{ marginBottom: 8 }}>
                                 <Label style={{ marginBottom: 4 }}>Continue where you left off:</Label>
                                 <FlexRow style={{ width: '100%' }}>
-                                    <Fragment>
-                                        <Link newTab href={continueChapter.url}>
-                                            <b>{`Chapter ${continueChapter.chapter}`}</b>
-                                        </Link>
-                                        {continueChapter.lockedUntil > 0 && <LockInfo chapter={continueChapter} />}
-
-                                        <CardActionIcon data-title="Mark as seen" left style={{ marginLeft: 'auto' }}>
-                                            <ActionLink
-                                                onClick={onMarkRead}
-                                                style={{ paddingTop: 1, marginBottom: -1 }}
-                                            >
-                                                <Eye size={14} />
-                                            </ActionLink>
-                                        </CardActionIcon>
-                                    </Fragment>
+                                    <Link newTab href={continueChapter.url}>
+                                        <b>{`Chapter ${continueChapter.chapter}`}</b>
+                                    </Link>
+                                    <LockInfo chapter={continueChapter} />
+                                    <CardActionIcon data-title="Mark as seen" style={{ marginLeft: 'auto' }}>
+                                        <ActionLink
+                                            onClick={() => dispatch('hideChapter', continueChapter.id)}
+                                            style={{ paddingTop: 1, marginBottom: -1 }}
+                                        >
+                                            <Eye size={14} />
+                                        </ActionLink>
+                                    </CardActionIcon>
                                 </FlexRow>
                             </FlexColumn>
-                        ) : null}
+                        )}
                         <FlexColumn align="flex-start" style={{ marginBottom: 8 }}>
                             <Label style={{ marginBottom: 4 }}>Latest Updates:</Label>
                             {chapters.slice(0, 2).map((chapter) => (
@@ -114,8 +138,8 @@ export const MangaCard = memo(({ chapters, source, sourceId, showDetails }) => {
                             ))}
                         </FlexColumn>
                     </ChapterInfo>
-                </MangaCardContent>
-            </CardContent>
+                </Body>
+            </Content>
         </Card>
     )
 })
