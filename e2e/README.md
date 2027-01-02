@@ -53,11 +53,11 @@ test('a new chapter is shown', async ({ server, api, sites, browser1 }) => {
 | Call | Effect |
 | --- | --- |
 | `start(data, { env, pauseFactor })` | Writes `{ sources, chapters, accounts, duplicates }` to the database and starts the server. Without `data` the database isn't changed |
-| `stop()`, `kill()`, `restart(data)` | Like a deployment, like a crash (loses changes of the last 500ms). Clients get a 502 until the next start |
+| `stop()`, `kill()`, `restart(data)` | Like a deployment, like a crash (loses changes of the last 500ms, for chapters, warnings and statistics 20s). Clients get a 502 until the next start |
 | `scrape()` | Skips 10 minutes and waits until all sites were checked |
 | `scraped()` | Waits until the scraper is idle. It also runs after each start |
 | `advance(ms)` | Skips time on the server, each timer that is due runs once |
-| `readDb('links')` | Content of a database file. Changes are written after at most 500ms, so use `expect.poll` |
+| `readDb('links')` | Content of a database file. Changes of accounts are written after at most 500ms, so use `expect.poll`. Chapters, warnings and statistics are written after 20s, use `readDbFlushed` for them |
 | `log`, `url` | Output and local address |
 
 Create data with `createAccount({ sources, hiddenChapters, hide, lastSeen })`, `createSource(id, values)` and `createChapter(source, number, { age, lockedUntil })`. Sources of `createSource` don't exist on the fixture site, so scraping doesn't change them. To seed a series that can be scraped use `{ id, created: 1, ...series.source }`.
