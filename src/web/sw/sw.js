@@ -1,79 +1,41 @@
-/* global __SWVERSION__, __PRECACHE_URLS__ */
+/* global __SWVERSION__ */
+// Answers everything except the API from the cache of this release, so the app starts at once and without connection.
 
-const version = __SWVERSION__ || 'v1'
-const PRECACHE_URLS = __PRECACHE_URLS__
+// created when the app is built, so each release has its own cache
+const version = __SWVERSION__
+const APP = ['/', '/index.css', '/index.js']
+const IGNORED = /^\/(api\/|sw\.js|stats)/
 
 self.addEventListener('install', (event) => {
-    event.waitUntil(
-        caches.open(version)
-            .then((cache) => Promise.all(
-                PRECACHE_URLS.map((url) =>
-                    fetch(new Request(url, { cache: 'reload' })).then((res) => {
-                        if (!res.ok) {
-                            throw new Error(`Precache failed for ${url}: ${res.status}`)
-                        }
-                        return cache.put(url, res)
-                    })
-                )
-            ))
-            .then(() => self.skipWaiting())
-    )
+    // not from the HTTP cache of the browser, it might still have the last release
+    const requests = APP.map((url) => new Request(url, { cache: 'reload' }))
+    event.waitUntil(caches.open(version).then((cache) => cache.addAll(requests)))
+    self.skipWaiting()
 })
 
-self.addEventListener('activate', (event) => {
-    event.waitUntil(
-        caches.keys()
-            .then((keys) => Promise.all(keys.filter((key) => key !== version).map((key) => caches.delete(key))))
-            .then(() => self.clients.claim())
-    )
-})
+async function removeOldCaches () {
+    const names = await caches.keys()
+    await Promise.all(names.filter((name) => name !== version).map((name) => caches.delete(name)))
+    await self.clients.claim()
+}
+self.addEventListener('activate', (event) => event.waitUntil(removeOldCaches()))
 
-function handleFetch (event) {
-    const req = event.request
-    if (req.method.toLowerCase() !== 'get' || req.url.indexOf('http') !== 0) {
-        return
-    }
-    const url = new URL(req.url)
-    if (
-        url.hostname === 'localhost' ||
-        url.pathname.startsWith('/api/') ||
-        url.pathname === '/sw.js' ||
-        url.pathname === '/stats' ||
-        url.pathname.startsWith('/stats.')
-    ) {
-        return
-    }
+async function respond (request) {
+    const cache = await caches.open(version)
+    // all addresses of the app have the same page
+    const cached = await cache.match(request.mode === 'navigate' ? '/' : request)
+    if (cached) return cached
 
-    if (req.mode === 'navigate' && url.origin === self.location.origin) {
-        event.respondWith(
-            caches.open(version).then((cache) =>
-                cache.match('/').then((cached) => {
-                    if (cached) return cached
-                    return fetch(req).then((res) => {
-                        if (res && res.ok) {
-                            cache.put('/', res.clone())
-                        }
-                        return res
-                    })
-                })
-            )
-        )
-        return
+    const response = await fetch(request)
+    if (response.ok) {
+        cache.put(request, response.clone())
     }
-
-    event.respondWith(
-        caches.open(version).then((cache) =>
-            cache.match(req).then((cached) => {
-                if (cached) return cached
-                return fetch(req).then((res) => {
-                    if (res && res.ok) {
-                        cache.put(req, res.clone())
-                    }
-                    return res
-                })
-            })
-        )
-    )
+    return response
 }
 
-self.addEventListener('fetch', handleFetch)
+self.addEventListener('fetch', (event) => {
+    const { origin, hostname, pathname } = new URL(event.request.url)
+    if (event.request.method === 'GET' && origin === location.origin && hostname !== 'localhost' && !IGNORED.test(pathname)) {
+        event.respondWith(respond(event.request))
+    }
+})

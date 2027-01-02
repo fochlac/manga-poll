@@ -6,7 +6,6 @@ import { TabBar } from './components/molecules/TabBar'
 import { Footer } from './components/molecules/Footer'
 import { Theme } from './components/atoms/CssVariables'
 import { LinkDetector } from './components/molecules/LinkDetector'
-import { useEffect } from 'preact/hooks'
 import { Cover } from './components/atoms/Cover'
 import { createAtom } from './store/atom'
 import { db } from './storage'
@@ -14,12 +13,6 @@ import { db } from './storage'
 const atom = createAtom(db, '')
 
 function App () {
-    useEffect(() => {
-        if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
-        }
-    }, [])
-
     return (
         <Provider atom={atom}>
             <Theme />
@@ -35,3 +28,4 @@ function App () {
 }
 
 render(<App />, document.body)
+navigator.serviceWorker.register('/sw.js')

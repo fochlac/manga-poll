@@ -7,25 +7,22 @@ import { db } from '../storage'
 import { initMessageHandler } from './message-handler'
 
 const URLS_ALARM = 'urls'
-const controller = chrome || browser
-const { alarms } = controller
-const action = controller.action || controller.browserAction
+// Firefox still uses manifest v2
+const action = chrome.action || chrome.browserAction
 const sync = createSync(db, API(API_ADDRESS, db))
 
 // The service worker is started for every message, creating the alarm again would reset its countdown each time.
-alarms.get(URLS_ALARM, (alarm) => {
+chrome.alarms.get(URLS_ALARM, (alarm) => {
     if (!alarm) {
-        alarms.create(URLS_ALARM, { delayInMinutes: 0.5, periodInMinutes: 5 })
+        chrome.alarms.create(URLS_ALARM, { delayInMinutes: 0.5, periodInMinutes: 5 })
     }
 })
 
-alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === URLS_ALARM) {
-        // an open popup might show chapters which aren't part of a refresh
-        const canPrune = async () => !await hasOpenPage()
-        // the badge also changes without new data, if the lock of a chapter ends
-        sync.refresh({ canPrune }).catch(console.error).then(refreshBadge)
-    }
+chrome.alarms.onAlarm.addListener(async () => {
+    // an open popup might show chapters which aren't part of a refresh
+    await sync.refresh({ prune: !await hasOpenPage() }).catch(console.error)
+    // the badge also changes without new data, if the lock of a chapter ends
+    refreshBadge()
 })
 
 async function refreshBadge () {
@@ -37,18 +34,10 @@ async function refreshBadge () {
     action.setTitle({ title: count ? `${count} chapters available.` : 'No new chapters available.' })
 }
 
-db.onChange((keys) => {
-    if (['hide', 'hidden', 'urls'].some((key) => keys.includes(key))) {
-        refreshBadge()
-    }
-    if (keys.includes('sources')) {
-        // a story was added here, in the popup or by another client
-        sync.loadMissing().catch(console.error)
-    }
-    if (keys.includes('syncState')) {
-        // the popup might be closed before it was able to send its changes, does nothing if it was faster
-        sync.sync().catch(console.error)
-    }
+db.onChange(() => {
+    refreshBadge()
+    // the popup might be closed before it was able to send its changes, does nothing if it was faster
+    sync.sync().catch(console.error)
 })
 
 initMessageHandler(db, sync)
