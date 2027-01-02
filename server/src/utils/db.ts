@@ -55,7 +55,7 @@ function replaceFile (path: string, newFile: string) {
 }
 
 // Same result as JSON.stringify(data), but in small parts to keep the server responsive.
-function* stringify (data: Record<string, unknown>) {
+function * stringify (data: Record<string, unknown>) {
     let chunk = '{'
     let separator = ''
     for (const key of Object.keys(data)) {

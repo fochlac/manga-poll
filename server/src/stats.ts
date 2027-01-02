@@ -10,7 +10,6 @@ import {
     getBlacklist,
     getSourceKey,
     getWarnings,
-    HOUR,
     parseTime,
     storeWarning,
     toDay,

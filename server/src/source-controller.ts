@@ -20,7 +20,7 @@ import { normalizeAsuraMangaId, normalizeAsuraUrl } from './utils/parse'
 
 const MAX_TEXT_LENGTH = 1000
 
-function normalizeIncomingSource<T extends Partial<Source>>(rawSource: T): T {
+function normalizeIncomingSource<T extends Partial<Source>> (rawSource: T): T {
     if (rawSource?.type !== 'asura') {
         return rawSource
     }
