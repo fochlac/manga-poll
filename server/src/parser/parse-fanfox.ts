@@ -1,98 +1,40 @@
 import cheerio from 'cheerio'
-import fetch from 'node-fetch'
-import { registerParser, headers, getResponseBody, joinUrl, categorizeRemoteUrls } from '../parser'
-import { getHost } from '../utils/parse'
+import { getHost, joinUrl, parseDate } from '../utils/parse'
+import { compareChapters } from './compare-chapters'
+import { fetchBody } from './request'
+import { createEmptyListResult, createSeriesParser, getSourceInfo } from './series-parser'
 
-const TYPE = 'fanfox'
+const BASEURL = 'https://fanfox.net'
 
-function parseFanfox (source: Source, urls: Record<string, Url>, body): ChapterResult {
-    const $ = cheerio.load(body)
-    const baseDate = new Date()
-    baseDate.setHours(0, 0, 0, 0)
+const readNumber = (text: string) => text.match(/^[_\d.-]+/)?.[0]
+
+export const fanfox = createSeriesParser(async (source, stored) => {
+    const $ = cheerio.load(await fetchBody(source.url, { headers: { cookie: 'isAdult=1;' } }))
     const host = getHost(source.url)
 
-    const urlList = $('#chapterlist .detail-main-list li')
+    const chapters = $('#chapterlist .detail-main-list li')
         .toArray()
         .map((elem) => {
-            const rawDate = new Date($(elem).find('.title2').text())
             const url = $(elem).find('a').attr('href')
-            const chapterNumberRaw = $(elem)
-                .find('.title3, .title3a')
-                .text()
-                .replace(/^.*Ch\./, '')
-                .replace(/ - .*/, '')
-            const chapterNumber = String(chapterNumberRaw).match(/^[_\d.-]+/)?.[0]
-            const volumeNumberRaw = $(elem)
-                .find('.title3, .title3a')
-                .text()
-                .replace(/^.*Vol\./, '')
-                .replace(/\sCh\..*/, '')
-            const volumeNumber = String(volumeNumberRaw).match(/^[_\d.-]+/)?.[0]
+            // e.g. "Vol.03 Ch.012 - Title"
+            const title = $(elem).find('.title3, .title3a').text()
+            const chapter = readNumber(title.replace(/^.*Ch\./, '').replace(/ - .*/, ''))
+            const volume = Number(readNumber(title.replace(/^.*Vol\./, '').replace(/\sCh\..*/, '')))
 
             return {
-                url: url.includes('https://fanfox.net') ? url : joinUrl('https://fanfox.net', url),
-                chapter: `${chapterNumber}${
-                    volumeNumber && !isNaN(Number(volumeNumber)) ? ` (Vol. ${Number(volumeNumber)})` : ''
-                }`,
+                url: url.includes(BASEURL) ? url : joinUrl(BASEURL, url),
+                chapter: `${chapter}${!isNaN(volume) ? ` (Vol. ${volume})` : ''}`,
                 host,
-                created: !isNaN(rawDate.getTime()) ? rawDate.getTime() : baseDate.getTime()
+                getCreated: () => parseDate($(elem).find('.title2').text())
             }
         })
 
-    const imageUrl = $('.detail-info-cover-img').attr('src')
-    const description = $('.detail-info-right .fullcontent').text()
-
-    let sourceInfo
-    if (imageUrl?.length && description?.length && (!source.imageUrl || !source.description)) {
-        sourceInfo = {
-            imageUrl,
-            description
-        }
+    if (!chapters.length) {
+        return createEmptyListResult(source)
     }
 
-    if (!urlList?.length) {
-        return {
-            urls: [],
-            warnings: [[host, `Invalid chapterlist found for ${source.title} on ${host}: Recieved empty URL-List`, 0]]
-        }
-    }
-
-    const { newUrls, oldUrls, warnings } = categorizeRemoteUrls(urlList, source, urls, (url) =>
-        /^https:\/\/fanfox.net\/manga\/.*\/c([\d.]*)\/1.html$/.test(url)
-    )
     return {
-        urls: newUrls,
-        oldUrls,
-        warnings,
-        sourceInfo
+        ...compareChapters(chapters, source, stored, (url) => /^https:\/\/fanfox.net\/manga\/.*\/c([\d.]*)\/1.html$/.test(url)),
+        sourceInfo: getSourceInfo(source, $('.detail-info-cover-img').attr('src'), $('.detail-info-right .fullcontent').text())
     }
-}
-
-async function fetchFanFox (source: Source, urls: Record<string, Url>): Promise<ChapterResult> {
-    try {
-        const response = await fetch(source.url, { method: 'get', headers: { ...headers, cookie: 'isAdult=1;' } })
-        const body = await getResponseBody(response)
-
-        return parseFanfox(source, urls, body)
-    }
-    catch (err) {
-        const host = getHost(source.url)
-        return {
-            urls: [],
-            warnings: [
-                [
-                    host,
-                    `Error fetching chapterlist for ${source.title} on ${host}: ${err?.message || 'Unknown Error.'}`,
-                    0
-                ]
-            ]
-        }
-    }
-}
-
-const fanfox: Parser = {
-    fetchFunction: fetchFanFox,
-    type: TYPE
-}
-
-registerParser(fanfox)
+})

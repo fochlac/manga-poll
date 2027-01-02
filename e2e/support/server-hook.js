@@ -1,5 +1,5 @@
 /*
- * Loaded into the server and all its child processes with NODE_OPTIONS=--require. The application code isn't changed:
+ * Loaded into the server and its worker threads with NODE_OPTIONS=--require. The application code isn't changed:
  *
  * 1. Every outgoing connection ends up at the gateway of the test, which answers as the manga sites. DNS and UDP to
  *    anything but this computer fail and are written to the log, which makes the test fail.
@@ -11,6 +11,7 @@ const dns = require('dns')
 const Module = require('module')
 const net = require('net')
 const path = require('path')
+const workerThreads = require('worker_threads')
 const { installClock } = require('./clock')
 const paths = require('./paths')
 
@@ -62,25 +63,18 @@ const clock = installClock({
 
 // --- modules ---
 const isBuild = (folder) => path.resolve(folder).startsWith(paths.server)
-const { _nodeModulePaths, _resolveFilename } = Module
+const { _nodeModulePaths } = Module
 Module._nodeModulePaths = (from) => (isBuild(from) ? [paths.serverModules] : _nodeModulePaths(from))
-Module._resolveFilename = function (request, ...args) {
-    // esm is used to load the (CommonJS) script of the worker, but it crashes with Node 24
-    if (request === 'esm') {
-        return path.join(__dirname, 'esm-shim.js')
-    }
-    // tiny-worker resolves the script of the worker relative to its own folder
-    const match = /^(?:\.\.\/){3}dist\/(.*)/.exec(request)
-    if (match) {
-        return path.join(paths.server, 'dist', match[1])
-    }
-    return _resolveFilename.call(this, request, ...args)
-}
 
 // --- control ---
-if (process.send && process.env.E2E_CONTROL) {
-    // only for the server itself, not for its child processes
-    delete process.env.E2E_CONTROL
+const crashChannel = new workerThreads.BroadcastChannel('e2e-crash-scraper')
+crashChannel.unref()
+if (!workerThreads.isMainThread) {
+    crashChannel.onmessage = () => {
+        throw new Error('Crash caused by the test.')
+    }
+}
+else if (process.send) {
     process.on('message', ({ id, type, ms }) => {
         if (type === 'stop') {
             // there are no signals on windows
@@ -88,7 +82,11 @@ if (process.send && process.env.E2E_CONTROL) {
         }
         if (type === 'advance') {
             clock.advance(ms)
+            // for threads that are started later
             process.env.E2E_CLOCK_OFFSET = String(clock.offset)
+        }
+        if (type === 'crashScraper') {
+            crashChannel.postMessage(null)
         }
         process.send({ id })
     })

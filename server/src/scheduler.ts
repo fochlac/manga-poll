@@ -1,176 +1,216 @@
-import Worker from 'tiny-worker'
-import { addUrl, getUrls, updateUrl } from './url-storage'
-import { sendTopicMessage } from './subscriptions-controller'
+import { join } from 'path'
+import { Worker } from 'worker_threads'
+import { ScrapeOptions, SourceInfo } from './parser/types'
+import { ScrapeResult, WorkerRequest, WorkerResponse } from './schedule-worker/messages'
+import { getLinkSources } from './link-storage'
 import { getSources, updateSource } from './source-storage'
 import { logWarning, resetStatsCache } from './stats'
-import { getHost } from './utils/parse'
-import { getLinkSources, markLinksWithSourceChanged } from './link-storage'
+import { sendTopicMessage } from './subscriptions-controller'
+import { addUrl, getUrls, getUrlsOfSources, hasChapters, updateUrl } from './url-storage'
 import { storeImage } from './utils/images'
+import { getUrlKey } from './utils/keys'
+import { getHost } from './utils/parse'
 
-interface WorkerResult {
-    hasError: boolean
-    source: Source
-    error: Error
-    isNew: boolean
-    result: ChapterResult
+const SECOND = 1000
+const MINUTE = 60 * SECOND
+const HOUR = 60 * MINUTE
+
+const RUN_INTERVAL = 10 * MINUTE
+const THOROUGH_RUN_INTERVAL = 6 * HOUR
+// Results are collected, because each change writes the complete database files
+const STORE_INTERVAL = 30 * SECOND
+// the worker is stopped, if it delivers nothing for this time
+const WORKER_TIME_LIMIT = 15 * MINUTE
+const WORKER_EXIT_TIME_LIMIT = 30 * SECOND
+const SOURCES_PER_MESSAGE = 25
+
+const nextTick = () => new Promise((resolve) => setImmediate(resolve))
+
+async function sendSources (worker: Worker, sources: Source[], options: ScrapeOptions) {
+    const send = (message: WorkerRequest) => worker.postMessage(message)
+
+    for (let start = 0; start < sources.length; start += SOURCES_PER_MESSAGE) {
+        const part = sources.slice(start, start + SOURCES_PER_MESSAGE)
+        send({
+            type: 'SOURCES',
+            sources: part,
+            chapters: Object.fromEntries(part.map(({ id }) => [id, getUrlsOfSources([id])]))
+        })
+        // other requests are handled in between
+        await nextTick()
+    }
+    send({ type: 'START', options })
 }
 
-function fetchChapterListData (sources, urls, allowPuppeteer?: boolean): Promise<WorkerResult[]> {
-    return new Promise((res, reject) => {
-        const worker = new Worker('../../../dist/schedule-worker/fetch-chapters.js', [], { esm: true })
-        const terminateTimeout = setTimeout(() => {
-            reject(new Error('Fetch-Timeout: Terminating worker!'))
-            worker.terminate()
-        }, 1000 * 60 * 59.5)
+// Resolves after the last result. Rejects as soon as the worker dies.
+function runWorker (sources: Source[], options: ScrapeOptions, onResult: (result: ScrapeResult) => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+        // the memory limit only stops the worker, without it the whole server would be stopped
+        const worker = new Worker(join(__dirname, 'schedule-worker/fetch-chapters.js'), { resourceLimits: { maxOldGenerationSizeMb: 1024 } })
+        let isDone = false
+        let error: Error
+        let timer = setTimeout(stop, WORKER_TIME_LIMIT)
 
-        const skipTimeout = setTimeout(() => {
-            worker.postMessage({ type: 'FORCE_STOP' })
-        }, 1000 * 60 * 59)
-
-        worker.onmessage = (e) => {
-            res(e.data)
+        function stop () {
+            error = error || new Error('The worker doesn\'t answer.')
+            // Only if nothing else helps: in the tests, this once crashed the whole process (Node 24 on Windows).
             worker.terminate()
-            clearTimeout(terminateTimeout)
-            clearTimeout(skipTimeout)
         }
 
-        worker.onerror = (e) => {
-            console.log(`Worker failed due to error: ${e?.message}`)
-            reject(e)
-            worker.terminate()
-            clearTimeout(terminateTimeout)
-            clearTimeout(skipTimeout)
-        }
+        worker.on('message', (message: WorkerResponse) => {
+            if (message.type === 'DONE') {
+                isDone = true
+                clearTimeout(timer)
+                timer = setTimeout(stop, WORKER_EXIT_TIME_LIMIT)
+            }
+            else {
+                timer.refresh()
+                onResult(message.result)
+            }
+        })
+        worker.on('error', (e) => {
+            error = e
+        })
+        worker.on('exit', (code) => {
+            clearTimeout(timer)
+            isDone ? resolve() : reject(error || new Error(`The worker stopped with code ${code}.`))
+        })
 
-        worker.postMessage({ type: 'FETCH_ALL', sources, urls, allowPuppeteer })
+        sendSources(worker, sources, options).catch((e) => {
+            error = e
+            stop()
+        })
     })
 }
 
-let isRunning = 0
-let lastPuppeteer = 0
-async function fetchForSources (sources: Record<string, Source>, isNew?: boolean) {
+async function updateInfo (source: Source, { imageUrl, description, update }: SourceInfo) {
+    // it might have been changed or deleted while the cover was loaded
+    const getCurrent = () => getSources()[source.id]
+    const save = (values: Partial<Source>) => updateSource(source.id, { ...getCurrent(), ...values })
+
+    if (update) {
+        console.log(`Updating source ${source.id} from "${source.title}" (${source.url}) to "${update.title}" (${update.url}).`)
+        await save(update)
+    }
+
+    const isMissing = !source.description || !source.imageUrl
+    if (isMissing && description && imageUrl && !imageUrl.includes('fmcdn.mfcdn.net')) {
+        const storedImage = await storeImage(source, imageUrl).catch((e) => {
+            console.log(`Error storing or fetching image for ${source.title}: ${e?.message || e}`)
+            return undefined
+        })
+        // without a change, clients would load all their data again
+        if (storedImage || !getCurrent()?.description) {
+            console.log(`Updating source image + description for ${source.title}.`)
+            await save({ description, imageUrl: storedImage })
+        }
+    }
+}
+
+function storeResult ({ sourceId, result, error }: ScrapeResult, scrapedSource: Source, isNew: boolean) {
+    const source = getSources()[sourceId]
+    if (!source) {
+        // deleted during the run
+        return
+    }
+    const host = getHost(source.url)
+    if (!result) {
+        console.log(`Error fetching urls for source ${source.title} on ${host}:\n`, error)
+        logWarning(host, 'Unknown Error while fetching chapters.', 0)
+        return
+    }
+
+    const { sourceInfo, urls, oldUrls, warnings } = result
+    if (sourceInfo) {
+        const wasEdited = (['title', 'url', 'mangaId'] as const).some((key) => source[key] !== scrapedSource[key])
+        updateInfo(source, wasEdited ? { ...sourceInfo, update: undefined } : sourceInfo)
+            .catch((e) => console.log(`Error updating source ${source.title}: ${e?.message || e}`))
+    }
+
+    // a source that was followed or edited during the run is fetched twice at the same time
+    const isStored = (url: Partial<Url>) => Boolean(getUrls()[getUrlKey(url, sourceId)])
+    const changedUrls = (oldUrls || []).filter(isStored)
+    if (changedUrls.length) {
+        console.log(`Updating ${changedUrls.length} urls for source ${source.title}.`)
+        changedUrls.forEach((url) => updateUrl(source, url))
+    }
+    const newUrls = urls.filter((url) => !isStored(url))
+    if (newUrls.length) {
+        console.log(`${newUrls.length} new urls for ${source.title} on "${host}".`)
+        resetStatsCache()
+        sendTopicMessage(sourceId)
+        // the title might have been updated above
+        newUrls.forEach(addUrl(getSources()[sourceId], !hasChapters(sourceId) || isNew))
+    }
+    warnings?.forEach(([key, message, limit]) => logWarning(key, message, limit))
+}
+
+// isNew: use the dates of the site for new chapters, instead of the current time
+async function fetchForSources (sources: Source[], isNew: boolean, options: ScrapeOptions) {
     const start = Date.now()
     console.log('Fetching new chapters...')
-    const storedUrls = getUrls()
-    const allowPuppeteer = Object.keys(sources).length > 2 && Date.now() - lastPuppeteer >= 60 * 60 * 1000 * 6
-    if (allowPuppeteer) {
-        lastPuppeteer = Date.now()
+    const scrapedSources = new Map(sources.map((source) => [source.id, { ...source }]))
+    let results: ScrapeResult[] = []
+
+    function storeResults () {
+        const current = results
+        results = []
+        current.forEach((result) => {
+            try {
+                storeResult(result, scrapedSources.get(result.sourceId), isNew)
+            }
+            catch (e) {
+                console.log(`Error storing the chapters of ${result.sourceId}:`, e?.message || e)
+            }
+        })
     }
-    const results = await fetchChapterListData(sources, storedUrls, allowPuppeteer)
+
+    const timer = setInterval(storeResults, STORE_INTERVAL)
+    try {
+        if (sources.length) {
+            await runWorker(sources, options, (result) => results.push(result))
+        }
+    }
+    finally {
+        clearInterval(timer)
+        storeResults()
+    }
     console.log('Fetching chapters took ' + Math.floor((Date.now() - start) / 1000) + ' seconds.')
-
-    results.forEach(({ hasError, result, error, source }) => {
-        if (hasError) {
-            console.log(`Error fetching urls for source ${source?.title} on ${getHost(source?.url)}:\n`, error)
-            logWarning(getHost(source.url), 'Unknown Error while fetching chapters.', 0)
-        }
-        else if (result) {
-            const { sourceInfo, urls, oldUrls, warnings } = result
-            const shouldUpdateDescription = !source.description || !source.imageUrl
-            const canUpdateDescription = sourceInfo?.description && sourceInfo.imageUrl && !sourceInfo.imageUrl.includes('fmcdn.mfcdn.net')
-
-            if (shouldUpdateDescription && canUpdateDescription) {
-                console.log(`Updating source image + description for ${source.title}.`)
-                storeImage(source, sourceInfo.imageUrl)
-                    .then((imageUrl) =>
-                        updateSource(source.id, {
-                            ...source,
-                            ...(sourceInfo.update ? sourceInfo.update : {}),
-                            description: sourceInfo.description,
-                            imageUrl
-                        })
-                    )
-                    .catch((e) => {
-                        console.log(`Error storing or fetching image for ${source.title}: ${e?.message || e}`)
-                        updateSource(source.id, {
-                            ...source,
-                            ...(sourceInfo.update ? sourceInfo.update : {}),
-                            description: sourceInfo.description
-                        })
-                    })
-            }
-            else if (sourceInfo?.update) {
-                console.log(
-                    `Source has changed - updating from "${JSON.stringify(source)}" to "${JSON.stringify(
-                        sourceInfo.update
-                    )}".`
-                )
-                updateSource(source.id, sourceInfo.update)
-                markLinksWithSourceChanged(source.id)
-            }
-            if (oldUrls?.length) {
-                console.log(`Updating ${oldUrls.length} urls for source ${source.title}.`)
-                try {
-                    oldUrls.forEach((url) => updateUrl(source, url))
-                }
-                catch (e) {
-                    console.log(`Error updating url for source ${source.title}.`)
-                }
-            }
-            if (urls.length) {
-                const page = getHost(source.url)
-                console.log(`${urls.length} new urls for ${source.title} on "${page}".`)
-                resetStatsCache()
-                try {
-                    sendTopicMessage(source.id)
-                }
-                catch (e) {
-                    console.log(e)
-                }
-                const hasUrls = Object.values(storedUrls).some((url) => url.sourceId === source.id)
-                urls.forEach(addUrl(source, !hasUrls || isNew))
-            }
-            if (warnings?.length) {
-                result.warnings.forEach((rawWarning) => {
-                    if (rawWarning[0] === null) {
-                        rawWarning.shift()
-                        console.log(...rawWarning)
-                    }
-                    else {
-                        logWarning(rawWarning[0], rawWarning[1], rawWarning[2] as number)
-                    }
-                })
-            }
-        }
-    })
 }
 
-const fetchAllUrls = async (isNew?: boolean) => {
-    isRunning = Date.now() + 1000 * 60 * 15
+let isRunning = false
+let lastThoroughRun = 0
+
+async function fetchFollowedSources (isNew = false) {
+    if (isRunning) {
+        console.log('The previous run is still active, skipping this one.')
+        return
+    }
+    isRunning = true
     try {
-        const allSources = await getSources()
-        const monitoredSourceIds = getLinkSources()
-
-        const monitoredSources = monitoredSourceIds.reduce((sources, id) => {
-            if (allSources[id]) {
-                sources[id] = allSources[id]
-            }
-            return sources
-        }, {})
-
-        await fetchForSources(monitoredSources, isNew)
-        isRunning = 0
+        const isThorough = Date.now() - lastThoroughRun >= THOROUGH_RUN_INTERVAL
+        if (isThorough) {
+            lastThoroughRun = Date.now()
+        }
+        const allSources = getSources()
+        const sources = getLinkSources().map((id) => allSources[id]).filter(Boolean)
+        await fetchForSources(sources, isNew, { readAll: isThorough, allowBrowser: isThorough })
     }
     catch (e) {
-        isRunning = 0
-        throw e
+        // an unhandled rejection would stop the server
+        console.log('Error fetching chapters:', e?.message || e)
+    }
+    finally {
+        isRunning = false
     }
 }
 
-let timer
-
-// an unhandled rejection would stop the server
-const logError = (e) => console.log('Error fetching chapters:', e?.message || e)
+let timer: NodeJS.Timeout
 
 export function init () {
     clearInterval(timer)
-    timer = setInterval(() => {
-        if (isRunning < Date.now()) {
-            fetchAllUrls().catch(logError)
-        }
-    }, 60000 * 10)
-    fetchAllUrls(true).catch(logError)
+    timer = setInterval(fetchFollowedSources, RUN_INTERVAL)
+    fetchFollowedSources(true)
 }
 
-export const fetchAll = (isNew) => fetchAllUrls(isNew)
-export const fetchSource = (source, isNew) => fetchForSources({ [source.id]: source }, isNew)
+export const fetchSource = (source: Source, isNew: boolean) => fetchForSources([source], isNew, { readAll: true })

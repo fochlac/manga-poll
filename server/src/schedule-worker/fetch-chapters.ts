@@ -1,129 +1,36 @@
-/* globals postMessage */
-import { closePuppeteer, fetchChapterList, fetchFrontPage, isFrontPageFetchSupported, startPuppeteer } from '../parser'
-import { getHost } from '../utils/parse'
+// Entry point of the worker thread. It is started for each run and has no access to the database.
+import { parentPort } from 'worker_threads'
+import { allowBrowser, closeBrowser } from '../parser/cloudflare'
+import { ScrapeOptions, StoredChapters } from '../parser/types'
+import { WorkerRequest, WorkerResponse } from './messages'
+import { scrape } from './scrape'
 
-import '../parser/parse-fanfox'
-import '../parser/parse-madara'
-import '../parser/parse-mangadex'
-import '../parser/parse-mangastream'
-import '../parser/parse-genkan'
-import '../parser/parse-webtoons'
-import '../parser/parse-reaper'
-import '../parser/parse-asura'
-import '../parser/parse-flame'
-import '../parser/parse-mangagalaxy'
+const sources: Source[] = []
+const chapters: Record<string, StoredChapters> = {}
 
-let skip = false
-async function fetchAllUrls (sources: Record<string, Source>, urls: Record<string, Url>, allowPuppeteer?: boolean) {
-    const results = []
-    try {
-        let count = 0
-        let complete = 0
-        let next = 0.1
-        const hostDurations:Record<string, { count: number; completed: number; duration: number; host: string; cloudflare?: boolean }> = {}
-        const hostCloudFlareMap = {}
-        const promiseStack = []
-        const frontPageFetches = {}
-        if (allowPuppeteer) {
-            await startPuppeteer()
-        }
-        Object.values(sources).forEach((source, index, list) => {
-            const host = getHost(source.url)
-            hostDurations[host] = hostDurations[host] || { count: 0, completed: 0, duration: 0, host }
-            count += 1
-            if (isFrontPageFetchSupported(source.type)) {
-                if (!frontPageFetches[host]) {
-                    frontPageFetches[host] = true
-                    hostDurations[host].count += 1
-                    const startTime = Date.now()
-                    const hostSources = list.filter((source) => host === getHost(source.url))
-                    promiseStack.push(() => fetchFrontPage(source.type, hostSources, urls)
-                        .then((resultList) => {
-                            resultList.forEach(({ source, ...result }) => {
-                                results.push({ hasError: false, source, error: null, result })
-                            })
-                            complete += hostSources.length
-                            hostDurations[host].duration += Date.now() - startTime
-                            hostDurations[host].completed += 1
-                        })
-                        .catch((error) => {
-                            hostSources.forEach((source) => {
-                                results.push({ hasError: true, error, source })
-                            })
-                            hostDurations[host].duration += Date.now() - startTime
-                            hostDurations[host].completed += 1
-                        }))
-                }
-            }
-            else {
-                hostDurations[host].count += 1
-                promiseStack.push(() => {
-                    if (skip || hostCloudFlareMap[host]) {
-                        hostDurations[host].completed += 1
-                        return Promise.resolve()
-                    }
-                    const startTime = Date.now()
-                    const fetchPromise = fetchChapterList(source, urls)
-                        .then((result) => ({ hasError: false, source, error: null, result }))
-                        .catch((error) => ({ hasError: true, error, source }))
-                        .then((result) => {
-                            results.push(result)
-                            if (result.hasError && result.error.message.includes('Cloudflare')) {
-                                hostCloudFlareMap[host] = true
-                                hostDurations[host].cloudflare = true
-                            }
-                            hostDurations[host].duration += Date.now() - startTime
-                            hostDurations[host].completed += 1
-                        })
+const send = (message: WorkerResponse) => parentPort.postMessage(message)
 
-                    const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 2500))
-                    complete += 1
-                    if (complete / count >= next) {
-                        next += 0.1
-                        console.log(`Checked ${complete}/${count} series.`)
-                    }
+// an error outside of the jobs, e.g. in the browser, must not stop the others
+process.on('unhandledRejection', (e: Error) => console.log('Unhandled error while fetching chapters:', e?.message || e))
 
-                    return Promise.all([fetchPromise, timeout])
-                })
-            }
-        })
+async function run (options: ScrapeOptions) {
+    allowBrowser(options.allowBrowser)
+    await scrape(sources, chapters, options, (result) => send({ type: 'RESULT', result }))
+    send({ type: 'DONE' })
+    await closeBrowser()
+    // nothing else keeps the thread alive
+    parentPort.close()
+}
 
-        const threads = !isNaN(Number(process.env.THREADS)) ? Number(process.env.THREADS) : 100
-        const starters = promiseStack.slice(0, threads)
-        const stack = promiseStack.slice(threads)
-        const startNext = () => {
-            if (!stack.length) {
-                return Promise.resolve()
-            }
-            const next = stack.shift()
-            return next().then(startNext)
-        }
-        await Promise.all(starters.map((promiseGen) => {
-            return promiseGen().then(startNext)
+parentPort.on('message', (message: WorkerRequest) => {
+    if (message.type === 'SOURCES') {
+        sources.push(...message.sources)
+        Object.assign(chapters, message.chapters)
+    }
+    else {
+        // stops the thread, so the scheduler notices it
+        run(message.options).catch((e) => setImmediate(() => {
+            throw e
         }))
-
-        console.log('=============================================')
-        console.log(Object.values(hostDurations)
-            .sort((a, b) => a.host.localeCompare(b.host))
-            .map(({count, completed, duration, host}) => `${host}: ${completed}/${count} in ${Math.round(duration / 1000)}s.`)
-            .join('\n')
-        )
-        console.log('=============================================')
     }
-    finally {
-        await closePuppeteer()
-    }
-
-    return results
-}
-
-// eslint-disable-next-line no-undef
-onmessage = async function (e) {
-    if (e.data.type === 'FETCH_ALL' && e.data.sources) {
-        const data = await fetchAllUrls(e.data.sources, e.data.urls, e.data.allowPuppeteer)
-        postMessage(data)
-    }
-    else if (e.data.type === 'FORCE_STOP') {
-        skip = true
-    }
-}
+})

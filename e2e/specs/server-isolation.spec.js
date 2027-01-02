@@ -60,9 +60,7 @@ test.describe('isolation of failures', () => {
         expect(warnings['madara.example']).toBeDefined()
     })
 
-    test('bug S3: a followed source with an unknown parser type should not stop scraping other series', async ({ server, api, sites }) => {
-        // S3 (docs/server.md): fetchChapterList throws synchronously for unknown types and kills the worker.
-        test.fail()
+    test('a followed source with an unknown parser type should not stop scraping other series', async ({ server, api, sites }) => {
         const healthy = sites.madara.addSeries({ slug: 'good-story', chapters: [1, 2, 3, 4, 5] })
         const unknown = createSource('unknown111', { type: 'leviathan', url: 'https://madara.example/manga/old/' })
         const sources = [unknown, { id: 'madara1111', created: 1, ...healthy.source }]
@@ -71,9 +69,7 @@ test.describe('isolation of failures', () => {
         await expect.poll(async () => (await api.chapters('madara1111')).length, { timeout: 3000 }).toBe(5)
     })
 
-    test('bug S5: deleting a source while a scrape is in flight should not crash the server', async ({ server, api, sites }) => {
-        // S5 (docs/server.md): updateSource rejects if the source was deleted during the run, crashing the server.
-        test.fail()
+    test('deleting a source while a scrape is in flight should not crash the server', async ({ server, api, sites }) => {
         await server.start({ accounts: [createAccount()] })
         const series = sites.madara.addSeries({ slug: 'raced-story', chapters: [1, 2, 3, 4, 5] })
         const source = await api.follow(series.source)
@@ -105,11 +101,10 @@ test.describe('isolation of failures', () => {
         // Server should still be alive and responding
         expect(server.isRunning).toBe(true)
         expect((await api.get('/sources')).status).toBe(200)
+        expect(await api.chapters(source.id)).toEqual([])
     })
 
-    test('bug S19: a hanging non-Madara site should time out without blocking healthy sites', async ({ server, api, sites }) => {
-        // S19 (docs/server.md): only Madara has a fetch timeout; other parsers hang until the 59.5m worker kill.
-        test.fail()
+    test('a hanging non-Madara site should time out without blocking healthy sites', async ({ server, api, sites }) => {
         const hangingGenkan = sites.genkan.addSeries({ slug: 'hang-genkan', chapters: [1] })
         const healthyMadara = sites.madara.addSeries({ slug: 'ok-madara', chapters: [1, 2, 3, 4, 5] })
         const sources = [
@@ -119,7 +114,41 @@ test.describe('isolation of failures', () => {
         sites.genkan.mode = 'hang'
         await server.start({ sources, accounts: [createAccount({ sources })] })
 
-        // Wait slightly longer than Madara's 15s timeout so a refactored timeout passes while current hang fails.
-        await expect.poll(async () => (await api.chapters('madara1111')).length, { timeout: 17000 }).toBe(5)
+        // Results are stored every 30 seconds while the other site is still pending
+        await expect.poll(async () => {
+            await server.advance(30 * 1000)
+            return (await api.chapters('madara1111')).length
+        }).toBe(5)
+
+        await server.scraped()
+        const warnings = await server.readDbFlushed('warnings')
+        expect(warnings['genkan.example']).toBeDefined()
+    })
+
+    test('a dead scraper is noticed at once', async ({ server, api, sites }) => {
+        await server.start({ accounts: [createAccount()] })
+        const series = sites.madara.addSeries({ slug: 'my-story', chapters: [1, 2, 3, 4, 5] })
+        const crashDuringRequest = async () => {
+            await new Promise((resolve) => {
+                sites.madara.onRequest = async () => {
+                    resolve()
+                    return true
+                }
+            })
+            await server.crashScraper()
+            sites.madara.onRequest = null
+        }
+
+        const [{ status }] = await Promise.all([api.post('/sources', series.source), crashDuringRequest()])
+        expect(status).toBe(500)
+        expect((await api.get('/sources')).payload).toEqual([])
+
+        const source = await api.follow(series.source)
+        series.addChapter(6)
+        // the run ends, the next one works again
+        await Promise.all([server.scrape(), crashDuringRequest()])
+        expect(await api.chapters(source.id)).toHaveLength(5)
+        await server.scrape()
+        expect(await api.chapters(source.id)).toHaveLength(6)
     })
 })
