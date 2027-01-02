@@ -111,6 +111,20 @@ test.describe('delayed writes', () => {
         expect(await api.followed()).toEqual([source.id])
     })
 
+    test('new chapters are stored soon, so they keep their date after a crash', async ({ server, api, sites }) => {
+        const series = sites.madara.addSeries({ slug: 'dated-story', chapters: [1, 2, 3, 4, 5] })
+        await server.start({ accounts: [createAccount()] })
+        await api.follow(series.source)
+        const getChapters = () => Object.values(server.readDb('urls')).map(({ id, created }) => `${id} ${created}`).sort()
+        // without server.advance(), which is necessary for everything that waits for 20 s
+        await expect.poll(() => getChapters().length).toBe(5)
+        const before = getChapters()
+        await server.kill()
+        await server.start()
+        await server.scraped()
+        expect(getChapters()).toEqual(before)
+    })
+
     test('nothing is written if nothing has changed', async ({ server, api, sites }) => {
         const series = sites.madara.addSeries({ slug: 'quiet-story', chapters: [1, 2, 3, 4, 5] })
         await server.start({ accounts: [createAccount()] })

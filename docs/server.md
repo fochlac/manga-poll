@@ -94,7 +94,7 @@ The storage modules import each other in a circle: `link-storage` → `duplicate
 
 `SIGINT` and `SIGTERM` write all pending changes synchronously, then exit. This also works while a file is being written: that write is cancelled and the current data is written instead. Small files are written first, `urls.json` last. Running requests and the worker are cut off. The worker thread ends together with the process, Chromium too.
 
-After an exception that stops the process, pending changes are written too. After a hard crash (`SIGKILL`, power failure), the last 500 ms are lost, and the last 20 seconds of chapters, updates of sources, warnings and the user history. The scraper finds those chapters again.
+After an exception that stops the process, pending changes are written too. After a hard crash (`SIGKILL`, power failure), the last 500 ms are lost, the last 2 seconds of chapters, and the last 20 seconds of updates of sources, warnings and the user history. To this comes the time for writing. The scraper finds those chapters again, but with the older date of the site, so "read all" can hide them.
 
 The process manager must wait long enough before it kills the process. Writing 160,000 chapters takes 0.3 to 0.6 s on a desktop PC.
 
@@ -107,7 +107,7 @@ The process manager must wait long enough before it kills the process. Writing 1
 | Clean warnings | 1 h, and at startup | `warnings.ts` |
 | New hour in the user history | 1 h | `user-history.ts` |
 | Reset of the rate limiter | 30 s | `utils/rate-limiter.ts` |
-| Writing a changed file | 500 ms or 20 s after the first change, see [Database files](#database-files) | `utils/db.ts` |
+| Writing a changed file | 500 ms, 2 s or 20 s after the first change, see [Database files](#database-files) | `utils/db.ts` |
 | Update of the host list | 500 ms after the last call | `stats.ts` |
 
 ## Requests: middleware and static files
@@ -305,7 +305,7 @@ Steps 2 and 3 are synchronous, so both files are complete at any time. The backu
 | File | Key | Written when | Delay |
 | --- | --- | --- | --- |
 | `sources.json` | Source id | A source is added, changed or removed | 500 ms, changes of a source 20 s |
-| `urls.json` | Chapter id | Chapters are found, changed or removed | 20 s |
+| `urls.json` | Chapter id | Chapters are found, changed or removed | 2 s |
 | `links.json` | Account id | Every change of an account. Only for `lastSeen`: at most once per hour | 500 ms |
 | `duplicates.json` | Old source id | Duplicates were found | 500 ms |
 | `warnings.json` | Host | A parser reports a problem, old entries are removed | 20 s |

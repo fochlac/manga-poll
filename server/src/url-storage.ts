@@ -21,8 +21,9 @@ const ASURA_ADDRESS = /asura\.gg|nacm\.xyz|asuratoon\.com|asuracomics\.gg|asurac
 const PERIOD = 7 * 24 * 60 * 60 * 1000
 
 const urlsPath = getDbPath('urls.json')
-// the file is large, and the scraper would find lost chapters again
-const writeUrls = createWrite(urlsPath, 20 * 1000)
+// The file is large, but clients already know the new chapters. After a crash the scraper would find lost ones again with
+// an older date, and "read all" would hide them.
+const writeUrls = createWrite(urlsPath, 2 * 1000)
 const urls = readFile<Url>(urlsPath, migrateUrls, writeUrls)
 // ids of the chapters of each source, newest first
 const sourceIdMap = createSourceIdMap()

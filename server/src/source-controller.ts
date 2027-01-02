@@ -92,7 +92,7 @@ export function sourceController (app) {
             req.body.sources.map(normalizeIncomingSource).forEach(({ id, url, mangaId }: Source) => {
                 const currentId = checkForDuplicate(id)
                 const source = getSource(currentId) || url && mangaId && findSource(url, mangaId)
-                hasChanges = hasChanges || source?.id !== id
+                hasChanges = hasChanges || !source || source.id !== id
                 if (source) {
                     sources.push(source)
                 }

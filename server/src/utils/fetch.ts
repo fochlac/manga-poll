@@ -42,12 +42,18 @@ const defaultAgent = createAgent()
  * afterwards. Reading the body rejects in this case.
  */
 export async function fetch (url: string, options = {}, timeLimit = 15000) {
+    const { body } = options as { body?: { pipe?: unknown } }
     const controller = new AbortController()
     const startTimer = () => setTimeout(() => controller.abort(), timeLimit)
     let timer = startTimer()
 
     try {
-        const response = await nodeFetch(url, { agent: defaultAgent, ...options, signal: controller.signal })
+        const send = () => nodeFetch(url, { agent: defaultAgent, ...options, signal: controller.signal })
+        // The site can close a reused connection in the moment in which the request is sent. A stream can't be sent again.
+        const response = await send().catch((e) => {
+            if (e?.code === 'ECONNRESET' && !body?.pipe) return send()
+            throw e
+        })
         clearTimeout(timer)
         timer = startTimer()
         ;['end', 'error', 'close'].forEach((event) => response.body.once(event, () => clearTimeout(timer)))
