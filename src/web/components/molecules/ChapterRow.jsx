@@ -1,4 +1,5 @@
 import { Eye, Loader } from 'preact-feather'
+import { memo } from 'preact/compat'
 import styled from 'styled-components'
 import { useDispatch } from '../../utils/atom'
 import { formatTime } from '../../utils/time'
@@ -6,22 +7,22 @@ import { ActionLink } from '../atoms/ActionLink'
 import { CardActionIcon } from '../atoms/Card'
 import { FlexRow } from '../atoms/Layout'
 import { Link } from '../atoms/Link'
-import { useState } from 'preact/hooks'
+import { useCallback, useEffect } from 'preact/hooks'
 import { fadeShrinkAnimation, rotation } from '../atoms/animations'
 import { useLock } from '../../hooks/use-lock'
+import { useSafeState } from '../../hooks/use-safe-state'
 import { LockInfo } from './LockInfo'
 
 const StyledRow = styled(FlexRow)`
     padding: 2px 4px;
     border-bottom: solid 1px var(--background-off-strong);
-    box-sizing: border-box;
     box-sizing: content-box;
     margin: 0 8px 2px;
     width: calc(100% - 24px);
     flex-shrink: 1;
     user-select: none;
     opacity: 1;
-    ${({hide}) => hide ? fadeShrinkAnimation : ''};
+    ${({ hide }) => hide ? fadeShrinkAnimation : ''};
     animation-duration: 1s;
 `
 const ActionBadge = styled(ActionLink)`
@@ -60,22 +61,40 @@ const Time = styled.small`
     font-style: italic;
 `
 
-export function ChapterRow ({ chapter, showTitle, isNew, chapters, onExpand }) {
+export const ChapterRow = memo(({ chapter, showTitle, isNew, chapters, onExpand, sourceId, keepVisible }) => {
     const dispatch = useDispatch()
-    const [hide, setHide] = useState(false)
-
-    const hideChapter = async () => {
-        setHide(true)
-        await dispatch('hideChapter', chapter.id).catch(() => setHide(false))
-    }
+    const [hide, setHide] = useSafeState(false)
 
     const locked = useLock(chapter)
-    const newChap = chapter.isNew || isNew
+    const newChap = Boolean(chapter.isNew || isNew)
+
+    useEffect(() => {
+        if (!newChap) setHide(false)
+    }, [newChap, chapter.id, setHide])
+
+    const hideChapter = useCallback(async () => {
+        setHide(true)
+        try {
+            await dispatch('hideChapter', chapter.id)
+            if (keepVisible) {
+                setHide(false)
+            }
+        }
+        catch (err) {
+            setHide(false)
+        }
+    }, [dispatch, chapter.id, keepVisible, setHide])
+
+    const handleExpand = useCallback(() => {
+        if (onExpand) onExpand(sourceId)
+    }, [onExpand, sourceId])
+
+    const shouldShrink = hide && !keepVisible && (typeof chapters !== 'number' || chapters <= 1)
 
     return (
-        <StyledRow as="li" key={chapter.id} hide={hide && (typeof chapters !== 'number' || chapters <= 1)}>
+        <StyledRow as="li" hide={shouldShrink}>
             <FlexRow style={{ width: '100%', marginRight: 4 }}>
-                <Link onClick={locked ? undefined : hideChapter} newTab href={chapter.url}>
+                <Link onClick={newChap && !locked ? hideChapter : undefined} newTab href={chapter.url}>
                     {showTitle ? `${chapter.title} - ` : ''}
                     <wbr />
                     {`Ch. ${chapter.chapter}`}
@@ -83,12 +102,12 @@ export function ChapterRow ({ chapter, showTitle, isNew, chapters, onExpand }) {
                 <Spacer />
                 <wbr />
                 {typeof chapters === 'number' && chapters > 1 && (
-                    <ActionBadge onClick={onExpand}>
-                    +{chapters}
+                    <ActionBadge onClick={handleExpand}>
+                        +{chapters}
                     </ActionBadge>
                 )}
                 <wbr />
-                <LockInfo chapter={chapter} />
+                {chapter.lockedUntil > 0 && <LockInfo chapter={chapter} />}
                 <Time>{formatTime(chapter.created)}</Time>
             </FlexRow>
             {(newChap && !hide) && (
@@ -108,4 +127,4 @@ export function ChapterRow ({ chapter, showTitle, isNew, chapters, onExpand }) {
             )}
         </StyledRow>
     )
-}
+})

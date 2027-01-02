@@ -34,10 +34,10 @@ const Tab = styled.a`
 
 const NavigationTab = ({ children, link, count, small }) => {
     const dispatch = useDispatch()
-    const route = useSelector((store) => store.route)
+    const routeKey = useSelector((store) => store.route?.key)
 
     return (
-        <Tab small={small} onClick={() => dispatch('navigate', link)} active={route?.key === link} count={count}>
+        <Tab small={small} onClick={() => dispatch('navigate', link)} active={routeKey === link} count={count}>
             {children}
         </Tab>
     )
