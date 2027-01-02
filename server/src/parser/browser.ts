@@ -40,6 +40,9 @@ async function fetchWithBrowserless (url: string): Promise<string> {
             waitForSelector: { selector: 'a.series:has(h4)', timeout: 10000 }
         }),
         timeout: 60 * 1000
+    }).catch(() => {
+        // the original message contains the token, and warnings are public
+        throw new Error('browserless doesn\'t answer.')
     })
     if (!response.ok) {
         throw new Error(`browserless answered with ${response.status}: ${await response.text()}`)
