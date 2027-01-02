@@ -11,6 +11,7 @@ export function renderBookmark (result) {
     const id5 = `c_${randomId(5)}`
     const id6 = `c_${randomId(5)}`
     const id7 = `c_${randomId(5)}`
+    const errorId = `c_${randomId(5)}`
     div.innerHTML = `
     <style>
         .${id} {
@@ -116,6 +117,18 @@ export function renderBookmark (result) {
         .${id} .${id5} {
             margin-bottom: 8px;
         }
+        .${id} .${errorId} {
+            margin-bottom: 8px;
+            font-size: 12px;
+            line-height: 15px;
+        }
+        .${id} .${errorId}:empty {
+            display: none;
+        }
+        .${id}.${errorId}:hover,
+        .${id}.${errorId}:hover .${id7} {
+            height: 220px;
+        }
         .${id} .${id4} {
             font-weight: 600;
             color: cornflowerblue;
@@ -195,18 +208,23 @@ export function renderBookmark (result) {
             Manga-Scout
         </div>
         <div class="${id3}">
-            <div class="${id5}">Legend of Asura - The Venom Dragon</div>
+            <div class="${id5}"></div>
+            <div class="${errorId}"></div>
             <div class="${id4}">Track Updates</div>
         </div>
     `
 
     div.className = id
-    div.querySelector(`.${id5}`).innerHTML = result.title
+    // never part of the HTML, the title comes from the page
+    div.querySelector(`.${id5}`).textContent = result.title
+    const error = div.querySelector(`.${errorId}`)
 
     div.addEventListener('click', (e) => {
         const closestSubmit = e.target.closest(`.${id4}`)
         if (closestSubmit) {
             div.classList.add(id6)
+            div.classList.remove(errorId)
+            error.textContent = ''
 
             controller.runtime.sendMessage(
                 {
@@ -218,14 +236,15 @@ export function renderBookmark (result) {
                         title: result.title
                     }
                 },
-                (result) => {
-                    if (result?.action === 'SAVE_BOOKMARK_SUCCESS') {
+                (response) => {
+                    if (response?.action === 'SAVE_BOOKMARK_SUCCESS') {
                         div.style.display = 'none'
                     }
-                    else if (result?.action === 'SAVE_BOOKMARK_ERROR') {
+                    else {
                         div.classList.remove(id6)
-                        closestSubmit.innerText = 'Retry'
-                        div.getElementById(id7).innerText =
+                        div.classList.add(errorId)
+                        closestSubmit.textContent = 'Retry'
+                        error.textContent =
                             'Unable to create bookmark, please retry later and if it keeps failing,' +
                             ' send an email with the time + url to "info@fochlac.com".'
                     }

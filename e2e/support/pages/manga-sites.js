@@ -81,18 +81,6 @@ const mangastream = {
     })
 }
 
-const leviathan = {
-    source: { type: 'leviathan', mangaId: 'solo-hero', title: TITLE, url: 'https://leviatanscans.com/manga/solo-hero' },
-    series: {
-        url: 'https://leviatanscans.com/manga/solo-hero/',
-        html: html(`<div class="post-title"><h1><span class="manga-title-badges">HOT</span> ${TITLE}</h1></div>`)
-    },
-    chapter: (number) => ({
-        url: `https://leviatanscans.com/manga/solo-hero/chapter-${number}/`,
-        html: html(`<h1 id="chapter-heading">${TITLE} - Chapter ${number}</h1><input type="hidden" data-chapter="chapter-${number}">${images()}`)
-    })
-}
-
 const mangadex = {
     source: { type: 'mangadex', mangaId: UUID, title: TITLE, url: `https://api.mangadex.org/manga/${UUID}` },
     series: {
@@ -185,6 +173,13 @@ const variants = {
         },
         source: mangastream.source
     },
+    'mangastream, series without breadcrumb': {
+        page: {
+            url: 'https://stream.example/manga/solo-hero/?from=search',
+            html: html(`<div id="content"><article class="hentry"><div class="thumb"><img title="${TITLE}"></div><div id="chapterlist"></div></article></div>`)
+        },
+        source: mangastream.source
+    },
     'madara, other elements': {
         page: {
             url: 'https://manhua.example/manga/solo-hero/',
@@ -195,6 +190,6 @@ const variants = {
     }
 }
 
-const sites = { fanfox, webtoon, genkan, mangastream, leviathan, mangadex, reaper, asura, madara }
+const sites = { fanfox, webtoon, genkan, mangastream, mangadex, reaper, asura, madara }
 
 module.exports = { TITLE, sites, variants }

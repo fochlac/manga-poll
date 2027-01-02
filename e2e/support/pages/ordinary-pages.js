@@ -16,6 +16,10 @@ module.exports = {
             <p>Read the newest chapter of your favorite manhwa, webtoons.com, asurascans.com and mangadex.org are my favorites.</p>
             <button class="bookmark">Bookmark</button>${images()}`, { title: 'Manga - Chapter 5' })
     },
+    'a blog with the structure of a manga site': {
+        url: 'https://blog.example/2026/my-post-7/',
+        html: html(`<div id="content"><article class="hentry"><div class="thumb"><img title="My post"></div>${paragraph}</article></div>`)
+    },
     'very big': {
         url: 'https://big.example/a/b/',
         html: html(`<h1>Big</h1>${paragraph.repeat(20000)}`)

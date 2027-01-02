@@ -70,7 +70,6 @@ test('chapters with a decimal number', async ({ server, api, browser1 }) => {
     await expect.poll(() => readChapters(api)).toEqual(types.map((type) => chapterOf(type, 10.5).id).sort())
 })
 
-// B10: the detectors only read the whole number, so chapter 10 is marked instead
 for (const type of ['mangastream', 'mangadex', 'madara', 'reaper']) {
     test(`B10: reading chapter 10.5 does not mark chapter 10 as read: ${type}`, async ({ server, openBrowser }) => {
         const chapters = [10, 10.5, 11]
@@ -91,7 +90,6 @@ for (const type of ['mangastream', 'mangadex', 'madara', 'reaper']) {
             marked = await page.marked()
             return marked
         }, POLL).not.toBe('')
-        test.fail()
         expect(marked).toBe('Solo Hero - Ch. 10.5')
     })
 }
@@ -106,9 +104,37 @@ test('B8: reading a chapter with several digits on fanfox', async ({ server, bro
         await madara.read()
         return madara.marked()
     }, POLL).toBe('Solo Hero - Ch. 112')
-    // B8: test-fanfox.js only accepts one digit
-    test.fail()
     await expect.poll(() => fanfox.read().then(fanfox.marked), { ...POLL, timeout: 2500 }).toBe('Solo Hero - Ch. 112')
+})
+
+test('leading zeros and volumes on fanfox', async ({ server, openBrowser }) => {
+    await server.start({})
+    const chapters = ['007 (Vol. 1)', '008 (Vol. 1)', '008 (Vol. 2)'].map((number) => chapterOf('fanfox', number))
+    const browser = await openBrowser({ sync: { hide: 1 }, local: { sources: [sourceOf('fanfox')], urls: JSON.stringify(chapters) } })
+    await expect.poll(browser.badge).toBe('3')
+    // chapter 8 exists twice, so nobody knows which one was read
+    const [ambiguous, unique] = await openReaderPages(browser, [mangaSites.fanfox.chapter(8), mangaSites.fanfox.chapter(7)])
+    await expect.poll(async () => {
+        await ambiguous.read()
+        await unique.read()
+        return unique.marked()
+    }, POLL).toBe('Solo Hero - Ch. 007 (Vol. 1)')
+    expect(await ambiguous.marked()).toBe('')
+    await expect.poll(browser.badge).toBe('2')
+})
+
+test('B14: the title is not inserted as HTML into the page of a chapter', async ({ server, browser1 }) => {
+    // everybody can create series on the server
+    const source = { ...sourceOf('madara'), title: 'Solo <i id="injected">Hero</i>' }
+    await server.start({
+        sources: [source],
+        chapters: [4, 5].map((number) => createChapter(source, number, { age: HOUR })),
+        accounts: [createAccount({ sources: [source], lastSeen: 0 })]
+    })
+    await connect(browser1, 2)
+    const page = await openReaderPage(browser1, mangaSites.madara.chapter(4))
+    await expect.poll(() => page.read().then(page.marked), POLL).toBe(`${source.title} - Ch. 4`)
+    expect(await page.page.locator('#injected').count()).toBe(0)
 })
 
 test('B11: reading a series with a number in its title', async ({ server, browser1 }) => {
@@ -133,9 +159,7 @@ test('B11: reading a series with a number in its title', async ({ server, browse
         }
         return marked.size
     }, POLL).toBeGreaterThan(1)
-    // B11: test-mangastream.js takes the first number of the heading, so both pages are chapter 99
-    test.fail()
-    expect([...marked]).toEqual(['', 'Solo 99 - Ch. 4'])
+    expect([...marked].sort()).toEqual(['', 'Solo 99 - Ch. 4'])
 })
 
 test('only new and unlocked chapters of followed series are marked', async ({ server, api, traffic, browser1 }) => {

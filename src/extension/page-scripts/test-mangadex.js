@@ -1,3 +1,5 @@
+import { findChapterNumber } from '../../common/utils'
+
 export function testMangadex () {
     if (/title\/[\d-\w]*(\/[\d-\w]*|)$/.test(window.location.pathname)) {
         const id = window.location.pathname.split('/')?.[2]
@@ -14,7 +16,7 @@ export function testMangadex () {
         const link = document.querySelector('a.text-primary[href*="/title/"]')
         const name = link?.innerText?.trim()
         const id = link?.href.split('/')?.[4]
-        const chapter = document.querySelector('.chapter').innerText.match(/Ch. (\d+)/)?.[1]
+        const chapter = findChapterNumber(document.querySelector('.chapter').innerText.match(/Ch\..*/)?.[0])
 
         return {
             type: 'mangadex',
