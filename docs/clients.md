@@ -32,7 +32,7 @@ background ───────┘          │
 | `npm run watch` | The same as development build with source maps |
 | `npm run package` | Build, plus `dist/*.zip` and the sources for Mozilla. Mozilla repeats the build with them, so the output must not depend on time or place |
 | `npm run test:package` | Repeats the build of Mozilla and shows the differences. Run `package` first |
-| `npm run patch` / `minor` / `major` | Raises the version in both manifests, commits, tags `release/x.y.z` and pushes. CircleCI publishes the tag to the Chrome Web Store, **also if the E2E tests fail** |
+| `npm run patch` / `minor` / `major` | Raises the version in both manifests, commits, tags `release/x.y.z` and pushes. If all tests pass, CircleCI publishes the tag to the Chrome Web Store (pipeline not set up yet) |
 
 Firefox and the web app have no automated release. File names have no hash, browsers always ask the server if a file has changed.
 

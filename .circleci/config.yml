@@ -1,79 +1,46 @@
 version: 2.1
 
-jobs:
-  build:
+executors:
+  node:
     docker:
       - image: cimg/node:24.11.1
-    steps:
-      - checkout
-      - restore_cache:
-          keys:
-            - npm-{{ checksum "package-lock.json" }}
-      - run: npm ci
-      - save_cache:
-          key: npm-{{ checksum "package-lock.json" }}
-          paths:
-            - ~/.npm
-      - run:
-          name: Build and package extension
-          command: npm run package
-      - store_artifacts:
-          path: dist/extension_chrome.zip
-      - persist_to_workspace:
-          root: .
-          paths:
-            - .
 
-  # Not required by the release, so a failure doesn't block it
-  e2e:
-    docker:
-      - image: cimg/node:24.11.1
+jobs:
+  test:
+    executor: node
     steps:
       - checkout
-      - restore_cache:
-          keys:
-            - npm-e2e-{{ checksum "package-lock.json" }}-{{ checksum "server/package-lock.json" }}
-      - run: npm ci
-      - run:
-          name: Install server dependencies
-          command: npm ci
-          working_directory: server
+      - run: npm ci && npm ci --prefix server
       - run: npx playwright install --with-deps chromium
-      - save_cache:
-          key: npm-e2e-{{ checksum "package-lock.json" }}-{{ checksum "server/package-lock.json" }}
-          paths:
-            - ~/.npm
-            - ~/.cache/ms-playwright
-      - run:
-          name: E2E tests
-          command: npm run test:e2e
-          environment:
-            E2E_WORKERS: 2
+      - run: npm test
+      - run: E2E_WORKERS=2 npm run test:e2e
       - store_artifacts:
           path: e2e/.tmp/results
 
   # Needs the project environment variables clientId, clientSecret and refreshToken
   release:
-    docker:
-      - image: cimg/node:24.11.1
+    executor: node
     steps:
-      - attach_workspace:
-          at: .
+      - checkout
+      - run: npm ci
+      - run: npm run package
+      - store_artifacts:
+          path: dist/extension_chrome.zip
       - run: npm run publish:chrome
 
 workflows:
-  build:
+  # "npm run patch" creates the tag
+  main:
     jobs:
-      - build:
+      - test:
           filters:
             tags:
-              only: /release.*/
-      - e2e
+              only: /release\/.*/
       - release:
           requires:
-            - build
+            - test
           filters:
             branches:
               ignore: /.*/
             tags:
-              only: /release.*/
+              only: /release\/.*/
