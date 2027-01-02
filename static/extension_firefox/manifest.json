@@ -27,6 +27,7 @@
     "alarms",
     "storage",
     "activeTab",
+    "scripting",
     "*://*/*"
   ],
   "browser_specific_settings": {
@@ -41,9 +42,5 @@
     },
     "default_title": "No new chapters available.",
     "default_popup": "popup.html"
-  },
-  "web_accessible_resources": [
-    "images/*",
-    "fonts/*"
-  ]
+  }
 }

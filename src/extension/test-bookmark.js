@@ -1,9 +1,7 @@
-// Injected by the popup if the tab has no content script
+// Injected into the active tab by the popup
 import { extractSource } from './page-scripts/extract-source'
 
-const controller = chrome || browser
-const source = extractSource()
-
-if (source) {
-    controller.runtime.sendMessage(source)
+const page = extractSource()
+if (page) {
+    chrome.runtime.sendMessage({ action: 'ACTIVE_TAB', source: page.source })
 }
