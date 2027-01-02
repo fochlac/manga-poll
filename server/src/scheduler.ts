@@ -3,7 +3,7 @@ import { Worker } from 'worker_threads'
 import { ChapterResult } from './parser/types'
 import { getLinkSources } from './link-storage'
 import { getSources, updateSource } from './source-storage'
-import { logWarning, resetStatsCache } from './stats'
+import { logWarning } from './stats'
 import { addUrl, getUrlsOfSources, hasChapters, updateUrl } from './url-storage'
 import { storeImage } from './utils/images'
 
@@ -40,7 +40,6 @@ function storeResult (result: ChapterResult, isNew: boolean) {
     oldUrls?.forEach((url) => updateUrl(source, url))
     if (urls.length) {
         console.log(`${urls.length} new urls for ${source.title}.`)
-        resetStatsCache()
         urls.forEach(addUrl(source, !hasChapters(sourceId) || isNew))
     }
     warnings?.forEach(([key, message]) => logWarning(key, message))
