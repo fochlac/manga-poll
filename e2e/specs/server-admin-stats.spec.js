@@ -84,6 +84,8 @@ test.describe('admin source management', () => {
         expect(await api.followed()).toEqual([])
         expect((await api.account()).lastModified).toBeGreaterThan(beforeMod)
         expect(await api.chapters(source.id)).toEqual([])
+        // also without the filter, which would hide chapters without a source
+        expect((await api.post('/urls/fetch', { date: 1, limit: 100 })).payload).toEqual([])
         // Cover stays served from /images
         expect((await api.raw('GET', imageUrl)).status).toBe(200)
 
@@ -170,6 +172,39 @@ test.describe('stats, warnings, and blacklist', () => {
         expect(hosts.unstable.map(({ name }) => name)).toEqual(['genkan.example'])
     })
 
+    test('hosts with 10 chapters or 10% failures per week are unstable', async ({ server, api, sites }) => {
+        const hour = `${new Date().toISOString().slice(0, 14)}00`
+        const createHost = (name, chapterCount, warningCount) => {
+            const source = createSource(name.padEnd(10, '1'), { url: `https://${name}.example/manga/a/` })
+            return {
+                source,
+                chapters: Array.from({ length: chapterCount }, (_, index) => createChapter(source, index + 1, { age: HOUR })),
+                warnings: [`${name}.example`, { warnings: { [hour]: { count: warningCount, warnings: ['Err'] } }, chapterWarnings: {} }]
+            }
+        }
+        const series = sites.madara.addSeries({ slug: 'few-story', chapters: Array.from({ length: 10 }, (_, index) => index + 1) })
+        // A week has 2016 to 2304 periods of 5 minutes. They are used for this limit, independent of the displayed rate.
+        const hosts = [createHost('few', 10, 0), createHost('enough', 11, 0), createHost('working', 11, 190), createHost('failing', 11, 240)]
+        await server.start({
+            sources: hosts.map(({ source }) => source),
+            chapters: hosts.flatMap(({ chapters }) => chapters),
+            warnings: Object.fromEntries(hosts.map(({ warnings }) => warnings)),
+            accounts: [createAccount()]
+        })
+        const getNames = async () => {
+            const { stable, unstable } = (await api.get('/sources/hosts')).payload
+            return [stable, unstable].map((list) => list.map(({ name }) => name).sort())
+        }
+        await expect.poll(getNames).toEqual([['enough.example', 'working.example'], ['failing.example', 'few.example']])
+
+        // the list changes with new chapters
+        await api.follow(series.source)
+        await expect.poll(getNames).toEqual([['enough.example', 'working.example'], ['failing.example', 'few.example', 'madara.example']])
+        series.addChapter(11)
+        await server.scrape()
+        await expect.poll(getNames).toEqual([['enough.example', 'madara.example', 'working.example'], ['failing.example', 'few.example']])
+    })
+
     test('records host and chapter warnings, respects blacklist, and cleans old/deprecated warnings', async ({ server, api, sites }) => {
         const now = Date.now()
         const oldDay = `${new Date(now - 10 * DAY).toISOString().slice(0, 14)}00`
@@ -212,7 +247,9 @@ test.describe('stats, warnings, and blacklist', () => {
         const warningsDb = await server.readDbFlushed('warnings')
         const madaraEntry = warningsDb['madara.example']
         const chKeys = Object.keys(madaraEntry.chapterWarnings)
-        expect(chKeys.some((key) => key.startsWith('madara.example--warn111111--6'))).toBe(true)
+        // stored per source, the message contains the chapter
+        expect(chKeys).toEqual(['madara.example--warn111111--'])
+        expect(Object.values(madaraEntry.chapterWarnings[chKeys[0]])[0].warnings[0]).toContain('Warn Story - Chapter 6')
         const hostBucket = Object.values(madaraEntry.warnings).find(({ warnings }) =>
             warnings.some((msg) => msg.includes('Recieved empty URL-List'))
         )
@@ -235,9 +272,41 @@ test.describe('stats, warnings, and blacklist', () => {
         expect(countAfter).toBe(countBefore)
     })
 
-    test('bug S20: weekly failure rate should be based on 10-minute scrape intervals, not 5-minute intervals', async ({ server, api }) => {
-        // S20 (docs/server.md): stats.ts uses fetchesPerHour = 60/5 instead of 60/10, making failure rates half as high.
-        test.fail()
+    test('reduces many stored warnings to a few examples without changing their number', async ({ server, api }) => {
+        const src = createSource('many111111')
+        const other = createSource('other11111')
+        const hours = [1, 2, 3].map((age) => `${new Date(Date.now() - 4 * DAY).toISOString().slice(0, 11)}0${age}:00`)
+        const day = `${hours[0].slice(0, 11)}00:00`
+        const createWarnings = (source, number) => [
+            `madara.example--${source.id}--${number}`,
+            Object.fromEntries(hours.map((hour) => [hour, { count: 7, warnings: [`${source.title} ${number} ${hour}`, 'Same message'] }]))
+        ]
+        await server.start({
+            sources: [src, other],
+            warnings: {
+                'madara.example': {
+                    warnings: { [hours[0]]: { count: 1000, warnings: Array.from({ length: 100 }, (_, i) => `Host ${i}`) } },
+                    chapterWarnings: Object.fromEntries([
+                        ...Array.from({ length: 50 }, (_, number) => createWarnings(src, number)),
+                        createWarnings(other, 1)
+                    ])
+                }
+            }
+        })
+        const stats = (await api.get('/stats/sources')).payload['madara.example']
+        expect(Object.keys(stats.warnings)).toEqual([day])
+        expect(stats.warnings[day].count).toBe(1000 + 51 * 3 * 7)
+        expect(stats.chapterWarnings[day].count).toBe(51 * 3 * 7)
+        expect(stats.sources[src.id].warnings).toEqual({ [day]: 50 * 3 * 7 })
+        expect(stats.sources[other.id].warnings).toEqual({ [day]: 3 * 7 })
+
+        const stored = (await server.readDbFlushed('warnings'))['madara.example']
+        expect(stored.warnings[day].warnings).toHaveLength(20)
+        expect(Object.keys(stored.chapterWarnings)).toEqual([`madara.example--${src.id}--`, `madara.example--${other.id}--`])
+        expect(stored.chapterWarnings[`madara.example--${src.id}--`][day].warnings).toHaveLength(3)
+    })
+
+    test('weekly failure rate should be based on 10-minute scrape intervals, not 5-minute intervals', async ({ server, api }) => {
         const src = createSource('rate111111')
         const hourKey = `${new Date().toISOString().slice(0, 14)}00`
         await server.start({

@@ -1,3 +1,4 @@
+const http = require('http')
 const { test, expect, ACCOUNT, DAY, HOUR, createAccount, createChapter, createSource } = require('../support')
 
 test.describe('following sources', () => {
@@ -103,6 +104,114 @@ test.describe('following sources', () => {
         ]) {
             const res = await api.post('/sources', bad)
             expect(res).toEqual({ status: 500, body: { valid: false }, payload: undefined })
+        }
+    })
+})
+
+test.describe('chapters and failures', () => {
+    test('a known lock is kept if the site does not contain it', async ({ server, api, sites }) => {
+        const series = sites.madara.addSeries({ slug: 'lock-story', chapters: [1, 2, 3, 4, 5] })
+        const source = { id: 'locked1111', created: 1, ...series.source }
+        const lockedUntil = Date.now() + DAY
+        const chapter = createChapter(source, 5, { url: 'https://madara.example/old-address/', lockedUntil })
+        await server.start({ sources: [source], chapters: [chapter], accounts: [createAccount({ sources: [source] })] })
+        await server.scraped()
+        const stored = (await api.chapters(source.id)).find(({ id }) => id === chapter.id)
+        expect(stored).toEqual({ ...chapter, url: series.chapterUrl(5) })
+    })
+
+    test('a new source is removed again if its chapters can not be fetched', async ({ server, api, sites }) => {
+        await server.start()
+        await server.scraped()
+        sites.madara.mode = 'hang'
+        const { source } = sites.madara.addSeries({ slug: 'hanging-story', chapters: [1] })
+        const response = api.post('/sources', source)
+        await expect.poll(() => sites.madara.requests.length).toBeGreaterThan(0)
+        expect((await api.get('/sources')).payload).toHaveLength(1)
+        await server.advance(HOUR)
+        expect(await response).toEqual({ status: 500, body: { valid: false }, payload: undefined })
+        expect((await api.get('/sources')).payload).toEqual([])
+        expect(await server.readDbFlushed('sources')).toEqual({})
+    })
+})
+
+test.describe('addresses and covers from unknown sources', () => {
+    let internal
+    test.beforeEach(async () => {
+        internal = { requests: [] }
+        internal.server = http.createServer((req, res) => {
+            internal.requests.push(req.url)
+            res.end('internal')
+        })
+        await new Promise((resolve) => internal.server.listen(0, '127.0.0.1', resolve))
+        internal.port = internal.server.address().port
+    })
+    test.afterEach(() => new Promise((resolve) => internal.server.close(resolve)))
+
+    test('series on internal or invalid addresses are rejected', async ({ server, api }) => {
+        await server.start()
+        for (const url of [
+            `http://127.0.0.1:${internal.port}/manga/a/`,
+            `http://localhost:${internal.port}/manga/a/`,
+            `http://[::ffff:127.0.0.1]:${internal.port}/manga/a/`,
+            `http://2130706433:${internal.port}/manga/a/`,
+            'http://169.254.169.254/latest/meta-data/',
+            'http://192.168.0.1/manga/a/',
+            'file:///etc/passwd',
+            'javascript:alert(1)',
+            `https://madara.example/${'a'.repeat(3000)}/`,
+            { href: 'https://madara.example/' }
+        ]) {
+            expect(await api.post('/sources', { title: 'Internal', url, mangaId: '1', type: 'madara' }))
+                .toEqual({ status: 500, body: { valid: false }, payload: undefined })
+        }
+        expect((await api.post('/sources', { title: 'x'.repeat(1001), url: 'https://madara.example/manga/a/', mangaId: '1', type: 'madara' })).status).toBe(500)
+        expect((await api.get('/sources')).payload).toEqual([])
+        expect(internal.requests).toEqual([])
+    })
+
+    test('covers are never loaded from internal addresses, also not after a redirect', async ({ server, api, sites }) => {
+        await server.start({ accounts: [createAccount()] })
+        sites.madara.onRequest = (req, res) => {
+            if (req.url !== '/redirect.png') return false
+            res.writeHead(302, { location: `http://127.0.0.1:${internal.port}/redirected.png` }).end()
+            return true
+        }
+        for (const [slug, image] of [['direct-story', `http://127.0.0.1:${internal.port}/cover.png`], ['redirect-story', 'https://madara.example/redirect.png']]) {
+            const series = sites.madara.addSeries({ slug, image, description: 'About.', chapters: [1, 2, 3, 4, 5] })
+            const { id } = await api.follow(series.source)
+            await expect.poll(() => server.log).toMatch(new RegExp(`Error storing or fetching image for ${series.title}`))
+            expect((await api.account()).sources.find((source) => source.id === id)).toMatchObject({ description: 'About.', imageUrl: '' })
+        }
+        expect(sites.madara.requests).toContain('/redirect.png')
+        expect(internal.requests).toEqual([])
+    })
+
+    test('only images are stored as cover, independent of their name', async ({ server, api, sites }) => {
+        await server.start({ accounts: [createAccount()] })
+        const script = '<script>alert(1)</script>'
+        const answers = {
+            '/page.html': ['image/png', script],
+            '/vector.svg': ['image/svg+xml', `<svg xmlns="http://www.w3.org/2000/svg">${script}</svg>`],
+            '/large.png': ['image/png', Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.alloc(11 * 1024 * 1024)])],
+            '/photo.html': ['text/html', Buffer.from('\xff\xd8\xff\xe0 jpeg', 'latin1')]
+        }
+        sites.madara.onRequest = (req, res) => {
+            const answer = answers[req.url]
+            answer && res.writeHead(200, { 'content-type': answer[0] }).end(answer[1])
+            return Boolean(answer)
+        }
+        for (const path of Object.keys(answers)) {
+            const slug = path.slice(1).replace('.', '-')
+            const series = sites.madara.addSeries({ slug, image: `https://madara.example${path}`, description: 'About.', chapters: [1, 2, 3, 4, 5] })
+            const { id } = await api.follow(series.source)
+            const getSource = async () => (await api.account()).sources.find((source) => source.id === id)
+            await expect.poll(async () => (await getSource()).description).toBe('About.')
+            const { imageUrl } = await getSource()
+            expect(imageUrl).toBe(path === '/photo.html' ? `/images/img_${id}.jpeg` : '')
+            if (imageUrl) {
+                expect((await api.raw('GET', imageUrl)).headers['content-type']).toBe('image/jpeg')
+            }
         }
     })
 })

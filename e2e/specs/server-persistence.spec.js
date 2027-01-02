@@ -14,6 +14,20 @@ test.describe('restart and backup recovery', () => {
         expect((await api.get('/stats/warnings/blacklist')).payload).toEqual({ 'Hidden warning': true })
     })
 
+    test('the backup written by the server contains the data before the last change', async ({ server, api }) => {
+        const src = createSource('backup1111')
+        await server.start({ sources: [src], accounts: [createAccount()] })
+        await api.sync([{ type: 'follow', id: src.id }])
+        await expect.poll(() => server.readDb('links')[ACCOUNT.id].sources).toEqual([src.id])
+        await api.sync([{ type: 'read', id: 'a' }])
+        await server.stop()
+        expect(server.readDb('links')[ACCOUNT.id].hiddenChapters).toEqual({ a: true })
+
+        server.writeRawDb('links.json', '{"broken')
+        await server.start()
+        expect(await api.followed()).toEqual([src.id])
+    })
+
     test('falls back to .backup when main database files are corrupted, and reinitializes if backup is also broken', async ({ server, api }) => {
         const src = createSource('backup1111')
         const ch = createChapter(src, 1, { age: HOUR })
@@ -38,9 +52,7 @@ test.describe('restart and backup recovery', () => {
         expect(server.listDbFiles().some((name) => /^warnings-blacklist\.json\.backup_\d+$/.test(name))).toBe(true)
     })
 
-    test('bug S14: broken duplicates.json should fall back to duplicates.json.backup', async ({ server, api }) => {
-        // S14 (docs/server.md): duplicates.ts reads duplicates.json directly without falling back to .backup.
-        test.fail()
+    test('broken duplicates.json should fall back to duplicates.json.backup', async ({ server, api }) => {
         const kept = createSource('kept111111')
         server.writeDb({
             sources: { [kept.id]: kept },
@@ -52,6 +64,68 @@ test.describe('restart and backup recovery', () => {
 
         await server.start()
         expect(await api.followed()).toEqual([kept.id])
+    })
+})
+
+test.describe('delayed writes', () => {
+    const src = createSource('large11111')
+    // large enough that the server needs some time to write it
+    const chapters = Array.from({ length: 30000 }, (_, index) => createChapter(src, index + 1, { age: (30000 - index) * 1000 }))
+
+    test('a shutdown stores all changes, also while a file is written', async ({ server, api, sites }) => {
+        const series = [1, 2, 3].map((id) => sites.madara.addSeries({ slug: `late-story-${id}`, chapters: [1, 2, 3, 4, 5] }))
+        await server.start({ sources: [src], chapters, accounts: [createAccount()] })
+
+        // 1. before the file is written
+        const first = await api.follow(series[0].source)
+        await server.stop()
+        const hasChapters = ({ id }) => Object.values(server.readDb('urls')).filter(({ sourceId }) => sourceId === id).length === 5
+        expect(hasChapters(first)).toBe(true)
+        expect(Object.keys(server.readDb('sources'))).toContain(first.id)
+        expect(server.readDb('links')[ACCOUNT.id].sources).toEqual([first.id])
+
+        // 2. while it is written, the last change isn't part of this write
+        await server.start()
+        const second = await api.follow(series[1].source)
+        await server.advance(20 * 1000)
+        const third = await api.follow(series[2].source)
+        server.advance(20 * 1000)
+        await server.stop()
+        expect([first, second, third].map(hasChapters)).toEqual([true, true, true])
+        expect(Object.keys(server.readDb('urls'))).toHaveLength(30015)
+        expect(Object.keys(JSON.parse(server.readRawDb('urls.json.backup'))).length).toBeGreaterThanOrEqual(30000)
+        expect(server.readDb('links')[ACCOUNT.id].sources).toEqual([first.id, second.id, third.id])
+    })
+
+    test('a crash keeps confirmed changes of accounts and always leaves complete files', async ({ server, api, sites }) => {
+        const series = sites.madara.addSeries({ slug: 'crash-story', chapters: [1, 2, 3, 4, 5] })
+        await server.start({ sources: [src], chapters, accounts: [createAccount()] })
+        const source = await api.follow(series.source)
+        await expect.poll(() => server.readDb('links')[ACCOUNT.id].sources).toEqual([source.id])
+        await expect.poll(() => Object.keys(server.readDb('sources'))).toContain(source.id)
+        server.advance(20 * 1000).catch(() => {})
+        await server.kill()
+
+        expect(Object.keys(server.readDb('urls')).length).toBeGreaterThanOrEqual(30000)
+        await server.start()
+        expect(await api.followed()).toEqual([source.id])
+    })
+
+    test('nothing is written if nothing has changed', async ({ server, api, sites }) => {
+        const series = sites.madara.addSeries({ slug: 'quiet-story', chapters: [1, 2, 3, 4, 5] })
+        await server.start({ accounts: [createAccount()] })
+        await api.follow(series.source)
+        await server.scrape()
+        await server.restart()
+        await server.scraped()
+        const files = ['urls', 'sources', 'links']
+        const before = files.map((name) => server.readRawDb(`${name}.json`))
+        const modified = server.dbTimes()
+        await server.scrape()
+        await server.advance(20 * 1000)
+        await server.stop()
+        expect(files.map((name) => server.readRawDb(`${name}.json`))).toEqual(before)
+        expect(files.filter((name) => server.dbTimes()[`${name}.json`] !== modified[`${name}.json`])).toEqual([])
     })
 })
 
@@ -142,9 +216,7 @@ test.describe('startup migrations', () => {
         expect(asuraChapters.find(({ chapter }) => chapter === '2').created).toBe(chAsuraExisting.created)
 
         const keptChapters = await api.chapters(kept.id)
-        // Note: realmscans.xyz migration in url-storage.ts:70-76 computes newKey before updating url.host,
-        // so newKey === urlKey and delete urls[urlKey] deletes the chapter instead of migrating it (tested below).
-        expect(keptChapters.map(({ id }) => id)).toEqual([chDupUrl1.id])
+        expect(keptChapters.map(({ id }) => id)).toEqual([chDupUrl1.id, 'realmscans.to--kept111111--3'])
         // Duplicate URL on second source was removed
         expect(await api.chapters(other.id)).toEqual([])
 
@@ -155,9 +227,6 @@ test.describe('startup migrations', () => {
     })
 
     test('realmscans.xyz startup migration should migrate rather than delete chapters', async ({ server, api }) => {
-        // Undocumented bug in url-storage.ts:70-76 (docs/server.md claims realmscans.xyz becomes realmscans.to):
-        // getUrlKey(url, url.sourceId) is called before url.host = getHost(url.url), so newKey === urlKey and delete removes it.
-        test.fail()
         const src = createSource('realm11111')
         const chRealm = {
             id: 'realmscans.xyz--realm11111--3',
@@ -192,9 +261,7 @@ test.describe('startup migrations', () => {
         }
     })
 
-    test('bug S13: server starts when two chapters share a url and the first has an invalid trailing dot', async ({ server, api }) => {
-        // S13 (docs/server.md): url-storage.ts:105 crashes at startup when uniqueMap points to an entry deleted in the same loop.
-        test.fail()
+    test('server starts when two chapters share a url and the first has an invalid trailing dot', async ({ server, api }) => {
         const src = createSource('crash11111')
         const badFirst = createChapter(src, '12.', { url: 'https://madara.example/manga/crash/ch-12/' })
         const goodSecond = createChapter(src, '12', { url: 'https://madara.example/manga/crash/ch-12/' })
@@ -242,5 +309,20 @@ test.describe('duplicate merging', () => {
             [msTitle2.id]: msTitle1.id,
             [msOldDup.id]: msNew.id
         })
+    })
+})
+
+test.describe('accounts with old ids', () => {
+    test('are marked as changed if the source which replaced it is replaced too', async ({ server, api }) => {
+        const values = { url: 'https://madara.example/manga/same/', mangaId: 'same' }
+        const account = createAccount({ sources: ['oldest1111'] })
+        await server.start({
+            sources: [createSource('kept111111', values), createSource('middle1111', values)],
+            accounts: [account],
+            duplicates: { oldest1111: 'middle1111' }
+        })
+        const { sources, lastModified } = await api.account()
+        expect(sources.map(({ id }) => id)).toEqual(['kept111111'])
+        expect(lastModified).toBeGreaterThan(account.lastModified)
     })
 })
