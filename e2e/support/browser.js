@@ -77,6 +77,13 @@ async function openBrowser ({ gateway, profile = fs.mkdtempSync(path.join(paths.
         // The web app, e.g. openWeb('/?link=541234536789021')
         openWeb: (url = '/') => open(`https://${APP_HOST}${url}`, { width: 1000, height: 800 }),
 
+        // Any other page, e.g. of a fixture site. Returns the page of playwright.
+        async openPage (url) {
+            const page = await context.newPage()
+            await page.goto(url)
+            return page
+        },
+
         // Like a new browser with browser sync: the key of the account arrives in the synced storage, everything else is missing.
         connect: (key) => worker.evaluate((values) => chrome.storage.sync.set(values), { link: { key }, uid: key, hide: Date.now() - 3 * DAY }),
 

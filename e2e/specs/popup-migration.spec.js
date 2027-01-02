@@ -68,8 +68,7 @@ for (const [version, { link, local, hiddenChapters }] of Object.entries({
 test('the web app keeps the data of older releases', async ({ server, browser1 }) => {
     await server.start({ sources, chapters })
     // a page of the same origin without scripts
-    const page = await browser1.context.newPage()
-    await page.goto('https://manga.fochlac.com/site.webmanifest')
+    const page = await browser1.openPage('https://manga.fochlac.com/site.webmanifest')
     // the same as localForage 1.9
     await page.evaluate((values) => new Promise((resolve) => {
         const request = indexedDB.open('localforage', 2)

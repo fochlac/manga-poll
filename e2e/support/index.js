@@ -5,7 +5,7 @@ const { test: base, expect } = require('@playwright/test')
 const { createApi } = require('./api')
 const { openBrowser } = require('./browser')
 const data = require('./data')
-const { createGateway } = require('./gateway')
+const { createGateway, APP_HOST } = require('./gateway')
 const paths = require('./paths')
 const { createServer } = require('./server')
 const { createSites } = require('./sites')
@@ -67,4 +67,4 @@ const test = base.extend({
     browser1: async ({ openBrowser }, use) => use(await openBrowser())
 })
 
-module.exports = { ...data, test, expect }
+module.exports = { ...data, APP_HOST, test, expect }
