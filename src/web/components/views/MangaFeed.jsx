@@ -3,7 +3,7 @@ import { memo } from 'preact/compat'
 import { useMemo, useRef, useState } from 'preact/hooks'
 import styled from 'styled-components'
 import { useDispatch, useSelector } from '../../utils/atom'
-import { groupBySource } from '../../utils/chapters'
+import { getNextChapter, groupBySource } from '../../utils/chapters'
 import { ActionLink } from '../atoms/ActionLink'
 import { CenteredDiv } from '../atoms/CenteredDiv'
 import { ListHeader } from '../atoms/ListHeader'
@@ -25,11 +25,11 @@ const HeaderRowText = styled.span`
     font-size: 15px;
 `
 
-// Only the oldest new chapter of a series, until the others are expanded
+// Only the next chapter of a series, until the others are expanded
 const ChapterGroup = memo(({ chapters }) => {
     const [isExpanded, setExpanded] = useState(false)
 
-    return chapters.slice(isExpanded ? 0 : -1).map((chapter) => (
+    return (isExpanded ? chapters : [getNextChapter(chapters)]).map((chapter) => (
         <ChapterRow
             key={chapter.id}
             chapter={chapter}

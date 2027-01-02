@@ -51,9 +51,12 @@ test('scrolling loads all old chapters', async ({ server, browser1 }) => {
 
 test('a chapter that has to be bought shows a coin and doesn\'t count', async ({ server, browser1 }) => {
     const popup = await openPopup({ server, browser1 }, [
-        createChapter(aaa, 1, { age: HOUR }), createChapter(bbb, 1, { age: HOUR, lockedUntil: 8.64e15 })
+        // the first one became free later than the second one was released
+        createChapter(aaa, 1, { age: HOUR }), createChapter(aaa, 2, { age: 2 * HOUR, lockedUntil: 8.64e15 }),
+        createChapter(bbb, 1, { age: 2 * HOUR, lockedUntil: 8.64e15 })
     ])
     await expect(popup.page.getByTitle('Has to be bought until it becomes free')).toHaveCount(1)
+    await expect(popup.chapterLink('Story AAA', 1)).toBeVisible()
     await expect.poll(popup.tabBadge).toBe('1')
 })
 

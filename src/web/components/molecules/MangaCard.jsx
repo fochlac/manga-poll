@@ -2,6 +2,7 @@ import { ExternalLink, Eye, MoreVertical } from 'preact-feather'
 import { memo } from 'preact/compat'
 import styled from 'styled-components'
 import { getHost } from '../../../common/utils'
+import { getNextChapter } from '../../utils/chapters'
 import { useDispatch } from '../../utils/atom'
 import { ActionLink } from '../atoms/ActionLink'
 import { CardActionIcon } from '../atoms/Card'
@@ -88,7 +89,7 @@ const ChapterInfo = styled(FlexColumn)`
 export const MangaCard = memo(({ chapters, source, showDetails }) => {
     const dispatch = useDispatch()
     const newChapters = chapters.filter(({ isNew }) => isNew)
-    const continueChapter = newChapters[newChapters.length - 1]
+    const continueChapter = getNextChapter(newChapters)
 
     return (
         <Card onClick={() => showDetails(source.id)}>
