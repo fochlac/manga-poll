@@ -28,8 +28,8 @@ export const createAtom = (db, baseUrl) => {
     const initialKey = getRouteKey()
     history.replaceState(null, '', routes[initialKey])
 
-    // false as soon as the server has no older chapters than this page
-    let hasMore = true
+    // the last refresh has shown that the server has older chapters
+    let hasMore = false
     let isLoadingMore = false
 
     const atom = makeAtom(
@@ -93,12 +93,7 @@ export const createAtom = (db, baseUrl) => {
                 // called for every scroll event at the end of the list
                 if (isLoadingMore || !hasMore) return
                 isLoadingMore = true
-                try {
-                    hasMore = await sync.refresh({ limit: get().urls.oldUrls.length + PAGE_SIZE })
-                }
-                catch (e) {
-                    console.error(e)
-                }
+                await refresh({ limit: get().urls.oldUrls.length + PAGE_SIZE })
                 isLoadingMore = false
             }
         }
@@ -124,11 +119,15 @@ export const createAtom = (db, baseUrl) => {
         loading = loading.then(() => load(changed)).catch(console.error)
     })
 
-    function refresh (options) {
+    async function refresh (options) {
         const lastPing = Date.now()
         atom.set({ fetchTime: { lastPing, nextPing: lastPing + REFRESH_INTERVAL } })
-        hasMore = true
-        return sync.refresh(options).catch(console.error)
+        try {
+            hasMore = await sync.refresh(options)
+        }
+        catch (e) {
+            console.error(e)
+        }
     }
 
     async function start () {
@@ -136,9 +135,11 @@ export const createAtom = (db, baseUrl) => {
         const prune = !await hasOpenPage()
         registerPage()
         refresh({ prune })
-        setInterval(() => {
+        const refreshIfDue = () => {
             if (!document.hidden && Date.now() >= atom.get().fetchTime.nextPing) refresh()
-        }, 1000)
+        }
+        setInterval(refreshIfDue, 1000)
+        document.addEventListener('visibilitychange', refreshIfDue)
     }
     start()
 
