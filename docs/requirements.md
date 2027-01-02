@@ -41,4 +41,4 @@ What the product must do. How it works is described in [clients.md](clients.md) 
 
 ## Known issues, not changed
 
-- The admin password and the token for browserless are part of the source code.
+- The admin password is part of the source code.

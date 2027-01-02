@@ -23,7 +23,7 @@ beforeEach(() => {
     fetch.mockReset().mockImplementation(async (url, options) => {
         // each request needs a time limit and the check for internal addresses, also after a redirect
         expect(options.timeout).toBeGreaterThan(0)
-        if (!url.includes('browserless')) expect(() => options.agent({ href: 'http://127.0.0.1/' })).toThrow('not allowed')
+        expect(() => options.agent({ href: 'http://127.0.0.1/' })).toThrow('not allowed')
 
         const page = typeof pages[url] === 'function' ? pages[url](options) : pages[url]
         if (page instanceof Error) throw page
@@ -230,7 +230,7 @@ describe('pages behind Cloudflare', () => {
     const CLOUDFLARE = { status: 403, body: '<title>Just a moment...</title>' }
     const sources = ['one', 'two'].map((id) => createSource(id, 'mangastream'))
     beforeEach(() => {
-        pages = { 'https://one.example': CLOUDFLARE, 'https://two.example': CLOUDFLARE, 'https://rizzfables.com': CLOUDFLARE }
+        pages = { 'https://one.example': CLOUDFLARE, 'https://two.example': CLOUDFLARE }
     })
 
     it('should be read with one browser after another, but not in each run', async () => {
@@ -253,10 +253,9 @@ describe('pages behind Cloudflare', () => {
         expect(results.one.urls).toMatchObject([{ chapter: '1', url: 'https://one.example/1/' }])
     })
 
-    it('should only use browserless for rizzfables, because it isn\'t free', async () => {
+    it('should cause a warning if the browser is blocked', async () => {
         chromium.launch.mockRejectedValue(new Error('blocked'))
-        const results = await scrapeAll([...sources, createSource('rizz', 'mangastream', 'https://rizzfables.com/series/rizz')], { allowBrowser: true })
+        const results = await scrapeAll(sources, { allowBrowser: true })
         expect(results.two.warnings).toEqual([['two.example', 'Error fetching frontpage for two.example: blocked']])
-        expect(fetch.mock.calls.filter(([url]) => url.includes('browserless'))).toHaveLength(1)
     })
 })

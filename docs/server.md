@@ -163,7 +163,7 @@ Accounts, sources, chapters and covers are never removed automatically.
 - Title, address and `mangaId` of a source are updated from the page, if the parser can read them.
 - Cover and description are stored in the background, clients get them with the next sync. If the answer isn't an image, it isn't tried again until the next start. Covers from `fmcdn.mfcdn.net` can't be loaded.
 
-**Cloudflare:** front pages that answer with a Cloudflare page are opened with Chromium, one after another, at most every 6 hours. In the other runs they are skipped without a warning. If Chromium fails, `rizzfables.com` is read with browserless.io, which isn't free. Series pages behind Cloudflare only cause a warning.
+**Cloudflare:** front pages that answer with a Cloudflare page are opened with Chromium, one after another, at most every 6 hours. In the other runs they are skipped without a warning. Series pages behind Cloudflare only cause a warning.
 
 **Internal addresses:** sources and covers can have any address, so `utils/network.ts` protects internal services. `isPublicUrl` checks new and changed addresses, `publicAgent` checks each request, redirect and resolved IP. Every request needs this agent. Covers are only stored if their content is an image, and are sent with headers that forbid scripts.
 
@@ -207,7 +207,7 @@ To add a parser: create `parser/parse-<type>.ts` and use `fetchBody` for all req
 
 Security:
 
-- The admin password and the token of browserless.io are part of the source code.
+- The admin password is part of the source code.
 - Chromium, which is used for Cloudflare pages, also follows redirects to internal addresses. All other requests are protected.
 - Passwords of accounts have 5 digits and are stored as plain text.
 
