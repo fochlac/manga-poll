@@ -3,7 +3,7 @@
     [
       "@babel/preset-env",
       {
-        "targets": "> 0.25%, not dead",
+        "targets": "chrome >= 99, firefox >= 102, safari >= 15.4",
         "debug": false
       }
     ]
@@ -21,12 +21,6 @@
       "import": "h",
       "export": "h"
     }],
-    "babel-plugin-styled-components",
-    "@babel/plugin-proposal-function-bind",
-    "@babel/plugin-proposal-object-rest-spread",
-    "@babel/plugin-proposal-class-properties",
-    "@babel/plugin-proposal-async-generator-functions",
-    "@babel/plugin-proposal-optional-chaining",
-    "@babel/plugin-proposal-optional-catch-binding"
+    "babel-plugin-styled-components"
   ]
 }
