@@ -124,7 +124,7 @@ The key has 15 digits and contains id and password: `pw[0..1] id[0..4] pw[2] id[
 
 ## Database files
 
-Each file is a JSON object in `DB_PATH`. It is read at startup, and written 500 ms after a change, `urls.json` after 60 seconds because of its size (about 50 MB). A crash loses the changes of this time. Chapters are found again, but may get the older date of the site.
+Each file is a JSON object in `DB_PATH`. It is read at startup, and written 500 ms after a change, `urls.json` (about 50 MB) and `warnings.json` after 60 seconds, because they change all the time during a run. A crash loses the changes of this time. Chapters are found again, but may get the older date of the site.
 
 Files are replaced in one step, `<file>.backup` is the version before the last write. If a file is broken, the backup is used. If that is broken too, the server starts with an empty file and keeps the backup as `.backup_<time>`.
 
@@ -213,7 +213,7 @@ Security:
 
 Others:
 
-- Front pages with an error or a new layout cause no warning, they look like a page without followed series.
+- Front pages with a new layout cause no warning, they look like a page without followed series.
 - If a followed series isn't on the front page, another one with the same title replaces its data.
 - If sources of one host have different front page types, the parser of the first one reads all.
 - Hosts like `site.co.uk` become `co.uk` and share their queue and warnings.

@@ -20,7 +20,8 @@ export const DAY = 24 * 60 * 60 * 1000
 const MAX_AGE = 8 * DAY
 const MAX_EXAMPLES = 10
 
-const [warnings, saveWarnings] = openFile<HostWarnings>('warnings.json')
+// during a run new warnings arrive all the time
+const [warnings, saveWarnings] = openFile<HostWarnings>('warnings.json', 60 * 1000)
 const [blacklist, saveBlacklist] = openFile<boolean>('warnings-blacklist.json')
 
 export const getWarnings = (host: string): HostWarnings => warnings[host] || { warnings: {}, chapterWarnings: {} }
@@ -36,8 +37,8 @@ export const toDay = (time: number) => `${new Date(time).toISOString().slice(0, 
 
 export const getSourceKey = (host: string, sourceId: string) => getUrlKey({ host, chapter: '' }, sourceId)
 
-// The key is a host or the id of a chapter, whose warnings are stored for its source. The limit isn't used anymore.
-export function logWarning (key: string, message: string, _limit?: number) {
+// The key is a host or the id of a chapter, whose warnings are stored for its source.
+export function logWarning (key: string, message: string) {
     if (blacklist[message]) return
 
     const [host, sourceId] = key.split('--')

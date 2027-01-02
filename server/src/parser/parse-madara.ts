@@ -92,7 +92,7 @@ export const madara: SeriesParser = async (source, stored) => {
         return {
             ...await parseChapters($, source, stored),
             ...info,
-            update: { title: title || source.title, mangaId: String(mangaId || source.mangaId), url: source.url }
+            update: { title: title || source.title, mangaId: String(mangaId || source.mangaId) }
         }
     }
 

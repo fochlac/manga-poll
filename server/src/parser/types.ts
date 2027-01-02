@@ -14,7 +14,7 @@ export interface ChapterResult {
     // [host or chapter id, message]
     warnings?: [string, string][]
     // current values of the site
-    update?: Pick<Source, 'title' | 'url' | 'mangaId'>
+    update?: Partial<Pick<Source, 'title' | 'url' | 'mangaId'>>
     imageUrl?: string
     description?: string
 }

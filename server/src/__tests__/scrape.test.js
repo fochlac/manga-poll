@@ -69,7 +69,7 @@ describe('madara', () => {
             warnings: [],
             description: 'About.',
             imageUrl: 'https://dark.example/cover.png',
-            update: { title: 'New Title', mangaId: '18', url: source.url }
+            update: { title: 'New Title', mangaId: '18' }
         })
     })
 
