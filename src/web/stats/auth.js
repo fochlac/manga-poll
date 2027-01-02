@@ -1,40 +1,27 @@
-let password
-const listeners = []
+const dialog = document.getElementById('passcode-dialog')
+const input = document.getElementById('passcode-input')
+const button = document.getElementById('passcode-button')
 
-const passcodeDialog = document.getElementById('passcode-dialog')
-const passcodeInput = document.getElementById('passcode-input')
-const passcodeButton = document.getElementById('passcode-button')
-function renderPassDialog () {
-    passcodeInput.value = ''
-    passcodeDialog.style.display = 'flex'
-}
+let password = ''
 
-passcodeButton.addEventListener('click', () => {
-    if (passcodeInput.value !== '') {
-        password = passcodeInput.value
-        listeners.forEach((prom) => prom.resolve(password))
-        listeners.length = 0
-        passcodeDialog.style.display = 'none'
-    }
+const askPassword = () => new Promise((resolve) => {
+    input.value = ''
+    button.onclick = () => resolve(input.value)
+    dialog.showModal()
 })
 
-document.querySelector('#passcode-dialog .closebutton').addEventListener('click', (e) => {
-    passcodeDialog.style.display = 'none'
-    listeners.forEach((prom) => prom.reject())
-    listeners.length = 0
-})
-
-export async function getPassword () {
-    if (password) {
-        return password
-    }
-
-    return new Promise((resolve, reject) => {
-        listeners.push({resolve, reject})
-        renderPassDialog()
+export async function adminRequest (url, method, body) {
+    password = password || await askPassword()
+    const response = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json', authentication: password },
+        body: JSON.stringify(body)
     })
-}
-
-export function resetPassword () {
-    password = undefined
+    if (!response.ok) {
+        // it might be wrong, so the next request asks for it again
+        password = ''
+        alert(`The request failed with status ${response.status}.`)
+        throw new Error(`${method} ${url} failed with status ${response.status}`)
+    }
+    return response.json()
 }

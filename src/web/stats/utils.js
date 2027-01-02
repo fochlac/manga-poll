@@ -29,19 +29,14 @@ export const elementToHtml = (element) => new SafeHtml(element.outerHTML)
 export const safeUrl = (url) => /^https?:\/\//i.test(url) ? url : '#'
 
 export function date (date) {
-    const dateRaw = new Date(date).toISOString().split('T')[0]
-    const [y, m, d] = dateRaw.split('-')
+    const [y, m, d] = new Date(date).toISOString().split('T')[0].split('-')
     return `${d}.${m}.${y.slice(-2)}`
 }
 
-export function time (date) {
-    const dateRaw = new Date(date).toTimeString()
-    const [h, m] = dateRaw.split(':')
-    return `${h}:${m}`
-}
+export const time = (date) => new Date(date).toTimeString().slice(0, 5)
 
 export function getWarningIcon (className) {
     const icon = warningIcon.cloneNode(true)
-    className && icon.classList.add(className)
+    icon.classList.add(className)
     return elementToHtml(icon)
 }

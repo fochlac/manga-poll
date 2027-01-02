@@ -74,9 +74,15 @@ th {
   margin-bottom: 16px;
 }
 .host .details {
-  height: 0px;
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.5s;
+}
+.host.expanded .details {
+  grid-template-rows: 1fr;
+}
+.host .details > div {
   overflow: hidden;
-  transition: height 0.5s;
 }
 .title h5 {
   display: flex;
@@ -134,65 +140,39 @@ tr:nth-child(2n) td {
   margin-right: 8px;
   margin-left: 0;
 }
-#edit-dialog,
-#passcode-dialog,
-#delete-dialog,
-#warnings-dialog {
-  position: fixed;
-  background: #000000aa;
-  content: "";
-  top: 0;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  display: none;
-  z-index: 10;
+dialog {
+  box-sizing: border-box;
+  min-width: 350px;
+  max-width: 90%;
+  max-height: 90%;
+  padding: 4px 16px 16px;
+  border: none;
+  border-radius: 4px;
+  overflow: hidden;
+  color: inherit;
 }
-#edit-dialog .container,
-#passcode-dialog .container,
-#delete-dialog .container {
+dialog::backdrop {
+  background: #000000aa;
+}
+#warnings-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: 732px;
+  min-height: 400px;
+}
+form {
   display: flex;
   flex-direction: column;
   min-height: 150px;
   justify-content: space-between;
-  align-items: stretch;
 }
-#edit-dialog .dialog,
-#passcode-dialog .dialog,
-#delete-dialog .dialog,
-.warnings {
-  width: 700px;
-  max-width: 90%;
-  background: white;
-  min-height: 400px;
-  max-height: 90%;
-  padding: 16px;
-  z-index: 10;
-  border-radius: 4px;
-  display: flex;
-  flex-direction: column;
-  padding-top: 4px;
-}
-#edit-dialog .dialog,
-#passcode-dialog .dialog,
-#delete-dialog .dialog {
-  min-height: auto;
-  min-width: 350px;
-  width: auto;
-}
-#edit-dialog label,
-#passcode-dialog label,
-#delete-dialog label {
+label {
   margin-top: 12px;
   font-size: 12px;
   font-weight: 600;
 }
-#edit-dialog p[contenteditable] {
+#edit-url {
   margin-top: 2px;
-  border: none;
   border-bottom: solid 1px;
   max-width: 400px;
   font-size: 13.3333px;
@@ -201,21 +181,14 @@ tr:nth-child(2n) td {
   min-width: 100%;
   outline: none;
 }
-#edit-dialog input,
-#passcode-dialog input,
-#delete-dialog input {
+input {
   margin-top: 2px;
   height: 20px;
   border: none;
   border-bottom: solid 1px;
   outline: none;
 }
-#edit-dialog h5,
-#passcode-dialog h5,
-#delete-dialog h5 {
-  padding-left: 0;
-}
-.warnings .row {
+#warnings .row {
   margin-bottom: 8px;
 }
 .message {
@@ -320,16 +293,9 @@ tr:nth-child(2n) td {
   font-weight: 700;
   top: -2px;
 }
-#delete-dialog-title,
-#edit-dialog-title,
-#passcode-dialog-title,
-#warnings-dialog-title {
+.dialog-title {
   display: flex;
   justify-content: space-between;
-}
-.warnings h5 {
-  padding: 0;
-  flex-shrink: 0;
 }
 #warnings {
   overflow: auto;
@@ -370,13 +336,6 @@ button {
 button:hover {
   border: solid 1px #01046f;
   background: #e1e1e1;
-}
-#delete-error {
-  color: #980000;
-  font-weight: 600;
-  height: 18px;
-  font-size: 15px;
-  margin-top: 4px;
 }
 #active-users {
   margin-left: auto;
