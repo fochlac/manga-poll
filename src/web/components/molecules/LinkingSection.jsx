@@ -26,11 +26,14 @@ const LinkingColumn = styled(FlexColumn)`
     }
 `
 
+const LINK_ERROR = 'Error while linking – please make sure you entered the correct number.'
+const GENERATE_ERROR = 'Unable to generate a link-number, please try again later.'
+
 export function LinkingSection () {
     const dispatch = useDispatch()
     const link = useSelector(({ link }) => link)
     const [{ key }, setKey] = useState({ key: '' })
-    const [error, setError] = useSafeState(false)
+    const [error, setError] = useSafeState('')
     const [linking, setLinking] = useSafeState(false)
     const inputs = useRef([createRef(), createRef(), createRef()])
 
@@ -54,20 +57,22 @@ export function LinkingSection () {
     }
 
     const onConnect = () => {
-        if (key.length !== 15) {
-            return setError(true)
+        const digits = key.replace(/\D+/g, '')
+        if (digits.length !== 15) {
+            return setError(LINK_ERROR)
         }
-        setError(false)
+        setError('')
         setLinking(true)
-        dispatch('connectToLink', key)
-            .then(() => setKey({key: ''}))
-            .catch(() => setError(true))
+        dispatch('connectToLink', digits)
+            .then(() => setKey({ key: '' }))
+            .catch(() => setError(LINK_ERROR))
             .finally(() => setLinking(false))
     }
     const onGenerate = () => {
-        setError(false)
+        setError('')
         setLinking(true)
         dispatch('createNewLink')
+            .catch(() => setError(GENERATE_ERROR))
             .finally(() => setLinking(false))
     }
 
@@ -76,7 +81,7 @@ export function LinkingSection () {
             <H6>Link to Account</H6>
             {error && (
                 <Alert>
-                    <span>Error while linking – please make sure you entered the correct number.</span>
+                    <span>{error}</span>
                 </Alert>
             )}
             {linking && <ProgressIndeterminate />}

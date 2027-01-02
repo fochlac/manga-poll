@@ -1,11 +1,9 @@
 import { Fragment } from 'preact'
+import { useEffect } from 'preact/hooks'
 import styled from 'styled-components'
-import { fetchOnce } from '../../utils/api-helper'
 import { useDispatch, useSelector } from '../../utils/atom'
 import { Link } from '../atoms/Link'
 import { H6, SmallerText } from '../atoms/Typography'
-
-const executeOnce = fetchOnce((fn) => fn())
 
 const LinkList = styled.div`
     display: flex;
@@ -19,24 +17,29 @@ const LinkList = styled.div`
 export function SupportedHosts () {
     const dispatch = useDispatch()
     const hosts = useSelector((state) => state.hosts)
-    executeOnce(() => dispatch('fetchHosts'))
+
+    useEffect(() => {
+        if (!hosts) {
+            dispatch('fetchHosts').catch(() => {})
+        }
+    }, [dispatch, hosts])
 
     return (
         <Fragment>
             <H6>Supported Pages</H6>
             <LinkList>
-                {hosts?.stable.map((host) => (
-                    <Link key={host.name} newTab href={host.url} style={{marginRight: 4}}>
+                {hosts?.stable?.map((host) => (
+                    <Link key={host.name} newTab href={host.url} style={{ marginRight: 4 }}>
                         {host.name}
                     </Link>
                 ))}
             </LinkList>
-            {!!hosts?.unstable.length &&
+            {!!hosts?.unstable?.length &&
                 <SmallerText>These Pages had some problems recently – they might or might not work:</SmallerText>
             }
             <LinkList>
-                {hosts?.unstable.map((host) => (
-                    <Link key={host.name} newTab href={host.url} style={{marginRight: 4}}>
+                {hosts?.unstable?.map((host) => (
+                    <Link key={host.name} newTab href={host.url} style={{ marginRight: 4 }}>
                         {host.name}
                     </Link>
                 ))}
