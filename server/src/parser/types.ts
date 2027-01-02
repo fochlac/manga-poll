@@ -1,7 +1,7 @@
 // Used by the main process as well, so this file must not import anything heavy.
 
 // the types with a parser, see schedule-worker/scrape.ts
-const SOURCE_TYPES = ['asura', 'fanfox', 'flame', 'genkan', 'madara', 'mangadex', 'mangagalaxy', 'mangastream', 'webtoon']
+const SOURCE_TYPES = ['asura', 'asura-novel', 'fanfox', 'flame', 'genkan', 'madara', 'mangadex', 'mangagalaxy', 'mangastream', 'webtoon']
 
 export const checkSourceType = (type: string) => SOURCE_TYPES.includes(type)
 

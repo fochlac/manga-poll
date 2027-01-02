@@ -153,6 +153,16 @@ describe('parsers', () => {
             list: [['2', 'https://galaxy.example/chapter-2/', 1]],
             info: { update: { title: 'Some Story', mangaId: 'galaxy', url: 'https://galaxy.example/manga/galaxy/' } }
         },
+        'asura-novel': {
+            source: createSource('novel', 'asura-novel', 'https://asurascans.com/novels/novel'),
+            pages: {
+                'https://asurascans.com/novels/novel': `<meta property="og:image" content="https://cdn.example/a.webp"><meta name="description" content="About.">
+                    <astro-island props="{&quot;chapters&quot;:[1,[[0,{&quot;number&quot;:[0,1],&quot;date&quot;:[0,&quot;2w ago&quot;],&quot;free&quot;:[0,true]}],
+                    [0,{&quot;number&quot;:[0,2],&quot;date&quot;:[0,&quot;5h ago&quot;],&quot;free&quot;:[0,false]}]]],&quot;totalChapters&quot;:[0,2]}"></astro-island>`
+            },
+            list: [['1', 'https://asurascans.com/novels/novel/chapter/1', 14 * 24], ['2', 'https://asurascans.com/novels/novel/chapter/2', 5]],
+            info: { urls: [{ lockedUntil: 0 }, { lockedUntil: 8.64e15 }], description: 'About.', imageUrl: 'https://cdn.example/a.webp' }
+        },
         // without the locks, e2e/specs/scrape-basic.spec.js contains them
         asura: {
             source: createSource('story-', 'asura', 'https://asurascans.com/comics/story-'),

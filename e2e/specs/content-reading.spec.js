@@ -16,12 +16,12 @@ async function start ({ server, browser1 }, { account, badge, ...data }) {
 const getReadChapters = async (api) => Object.keys((await api.account()).hiddenChapters).sort()
 
 test('reading marks the right chapter on each site', async ({ server, api, browser1 }) => {
-    await start({ server, browser1 }, { sources, chapters: sources.flatMap((source) => createChapters(source, [10, 10.5, 11])), badge: '21' })
+    await start({ server, browser1 }, { sources, chapters: sources.flatMap((source) => createChapters(source, [10, 10.5, 11])), badge: '24' })
     const readers = await openPages(browser1, Object.values(mangaSites).map(({ chapter }) => chapter(10.5)))
     await expect.poll(async () => {
         for (const { read } of readers) await read()
         return browser1.badge()
-    }, { timeout: 15000 }).toBe('14')
+    }, { timeout: 15000 }).toBe('16')
     await expect.poll(() => getReadChapters(api)).toEqual(sources.map((source) => createChapter(source, 10.5).id).sort())
 })
 

@@ -45,7 +45,22 @@ function readMangadex () {
     }
 }
 
+function readAsuraNovel () {
+    // Comics can have the same name, but their ids end with "-"
+    const mangaId = pathname.split('/')[2]?.replace(/-[a-z0-9]{8}$/, '')
+    return {
+        type: 'asura-novel',
+        mangaId,
+        // the heading of a chapter doesn't contain the title
+        title: `${document.title.replace(/(\s+Chapter [\d.]+ - .*)?\s+[-|] Asura Scans$/, '')} (Novel)`,
+        url: mangaId && `${origin}/novels/${mangaId}`,
+        chapter: pathname.match(/\/chapter\/([\d.]+)/)?.[1]
+    }
+}
+
 function readAsura () {
+    if (pathname.startsWith('/novels/')) return readAsuraNovel()
+
     // the site adds its current build to the id of each series
     const path = pathname.match(/^\/(?:series|comics)\/[^/]+/)?.[0].replace(/-[a-z0-9]{8}$/, '-')
     return {

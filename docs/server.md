@@ -141,7 +141,7 @@ Files are replaced in one step, `<file>.backup` is the version before the last w
 - The id of a chapter is `<host>--<source id>--<chapter>` without spaces and brackets, e.g. `fanfox.net--abc123XYZ0--12Vol.3`. `host` are the last two parts of the host name.
 - `title` of a chapter is the title of the series when it was found.
 - `created` of a chapter is the time when it was found. For a new source, and in the first run after a start, it is the date of the site.
-- `lockedUntil` only exists for Asura: end of the early access, `0` if it ended earlier. Locked chapters are stored like all others.
+- `lockedUntil` only exists for Asura: end of the early access, `0` if it ended earlier, `8.64e15` if the chapter has to be bought and the end isn't known. Locked chapters are stored like all others. If a bought one becomes free, `created` is set to this time.
 - `lastSeen` is stored at most once per hour.
 
 The live data is irregular. The code must accept:
@@ -177,6 +177,7 @@ Series parsers read one page per source:
 | `fanfox` | fanfox.net | The chapter contains the volume, e.g. `12 (Vol. 3)`. It is a new chapter if the site adds the volume later. Needs a cookie for adult series |
 | `genkan` | Any | The chapter number is added to the date in ms to sort chapters of the same day |
 | `mangadex` | api.mangadex.org | English chapters, 500 per request. If there are several translations, the last one is used. Chapters without number are ignored |
+| `asura-novel` | asurascans.com/novels | The chapters are part of the `props` of an `astro-island`. About 50 of them have to be bought, the oldest ones become free one by one |
 | `webtoon` | webtoons.com | RSS feed. The certificate isn't checked, because it can't always be verified |
 
 `madara`:

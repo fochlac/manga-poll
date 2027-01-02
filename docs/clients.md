@@ -124,6 +124,7 @@ Titles come from websites and from the server, where everybody can create series
 | `webtoon` | Host | Id and chapter are parameters of the address |
 | `mangadex` | Host | The stored address is the one of the API. Chapter pages are filled later, the series is only known from a link |
 | `asura` | Host | The slug ends with 8 characters that change with each build of the site. They are cut, the `-` stays. Hosts and paths have changed several times, see `chapters.js`. The server needs the same rules (`server/src/utils/parse.ts`) |
+| `asura-novel` | Host and `/novels/` | The same slug can exist as comic. The changing suffix is cut with its `-`, so the ids are different and the address still works. " (Novel)" is added to the title |
 | `genkan` | Path `/comics/<number>-` and a text in the HTML | The text is only searched if the path fits, reading the HTML is slow |
 | `mangastream` | Breadcrumb or link back to the series | Titles may contain numbers, so the title is removed before the number of the chapter is searched. Many blogs have a similar structure, without these links a list of chapters is required |
 | `madara` | Everything else with an id of the theme | Its variants contradict each other, so the most frequent id, title and chapter are used |

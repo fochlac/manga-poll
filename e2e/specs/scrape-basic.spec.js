@@ -1,3 +1,4 @@
+const { html, escape } = require('../support/sites/html')
 const { test, expect, ACCOUNT, DAY, HOUR, createAccount } = require('../support')
 
 const MINUTE = HOUR / 60
@@ -81,6 +82,25 @@ test('asura: new and locked chapters are found on the front page', async ({ serv
     expect((await api.chapters(source.id))[1].lockedUntil).toBe(0)
     // all series are read with a single request per run
     expect(new Set(sites.asura.requests)).toEqual(new Set(['/']))
+})
+
+test('asura: a paid chapter of a novel is new again when it becomes free', async ({ server, api, sites }) => {
+    const wrap = (values) => [0, Object.fromEntries(Object.entries(values).map(([key, value]) => [key, [0, value]]))]
+    const show = (...chapters) => {
+        const props = { chapters: [1, chapters.map(([number, date, free]) => wrap({ number, date, free }))], totalChapters: [0, 3] }
+        sites.asura.answers['/novels/my-novel'] = (res) => res.end(html(`<astro-island props="${escape(JSON.stringify(props))}"></astro-island>`))
+    }
+    await server.start({ accounts: [createAccount()] })
+    show([1, '3w ago', true], [2, '2w ago', false], [3, '1d ago', false])
+    const source = await api.follow({ type: 'asura-novel', title: 'My Novel', mangaId: 'my-novel', url: 'https://asurascans.com/novels/my-novel' })
+    expect((await api.chapters(source.id)).map(({ chapter, lockedUntil }) => [chapter, lockedUntil])).toEqual([['3', 8.64e15], ['2', 8.64e15], ['1', undefined]])
+
+    show([1, '3w ago', true], [2, '2w ago', true], [3, '1d ago', false])
+    await server.scrape()
+    const [freed, paid] = await api.chapters(source.id)
+    expect(freed).toMatchObject({ chapter: '2', lockedUntil: 0 })
+    expect(isAbout(freed.created, Date.now() + 10 * MINUTE)).toBe(true)
+    expect(paid).toMatchObject({ chapter: '3', lockedUntil: 8.64e15 })
 })
 
 for (const [broken, healthy] of [['madara', 'asura'], ['asura', 'madara']]) {

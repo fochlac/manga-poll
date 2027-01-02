@@ -9,6 +9,8 @@ export function getHost (url) {
 }
 
 // Some hosts publish chapters for paying users first.
+// PAID: has to be bought, the end isn't known (the same value as in server/src/parser/compare-chapters.ts)
+export const PAID = 8.64e15
 export const isLocked = (chapter) => chapter?.lockedUntil > Date.now()
 
 export function randomId (length = 20) {

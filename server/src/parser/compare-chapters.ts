@@ -2,6 +2,9 @@ import { getUrlKey } from '../utils/keys'
 import { getHost } from '../utils/parse'
 import { ChapterResult, StoredChapters } from './types'
 
+// lockedUntil of chapters that have to be bought and become free at an unknown time, the last valid date. Clients use it too.
+export const PAID = 8.64e15
+
 export interface RemoteChapter {
     url: string
     chapter: string

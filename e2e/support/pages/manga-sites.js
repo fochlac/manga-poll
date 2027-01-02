@@ -109,6 +109,19 @@ const asura = {
     })
 }
 
+// has the same slug as the comic
+const asuraNovel = {
+    source: { type: 'asura-novel', mangaId: 'solo-hero', title: `${TITLE} (Novel)`, url: 'https://asurascans.com/novels/solo-hero' },
+    series: {
+        url: 'https://asurascans.com/novels/solo-hero-c987e2a8',
+        html: html(`<h1>${TITLE}</h1>`, { title: `${TITLE} - Asura Scans` })
+    },
+    chapter: (number) => ({
+        url: `https://asurascans.com/novels/solo-hero-c987e2a8/chapter/${number}`,
+        html: html(`<h1>Chapter ${number} - The Start</h1>${images}`, { title: `${TITLE} Chapter ${number} - Read Online | Asura Scans` })
+    })
+}
+
 const madara = {
     source: { type: 'madara', mangaId: '1001', title: TITLE, url: 'https://manhua.example/manga/solo-hero/' },
     series: {
@@ -157,4 +170,4 @@ const variants = [
     }
 ]
 
-module.exports = { html, images, mangaSites: { fanfox, webtoon, genkan, mangastream, mangadex, asura, madara }, variants }
+module.exports = { html, images, mangaSites: { fanfox, webtoon, genkan, mangastream, mangadex, asura, madara, asuraNovel }, variants }

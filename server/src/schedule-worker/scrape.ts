@@ -1,4 +1,5 @@
 import { asura } from '../parser/parse-asura'
+import { asuraNovel } from '../parser/parse-asura-novel'
 import { fanfox } from '../parser/parse-fanfox'
 import { flame } from '../parser/parse-flame'
 import { genkan } from '../parser/parse-genkan'
@@ -11,7 +12,7 @@ import { ChapterResult, FrontPageParser, SeriesParser, StoredChapters } from '..
 import { getHost } from '../utils/parse'
 
 // every type has to be added to parser/types.ts too
-const seriesParsers: Record<string, SeriesParser> = { fanfox, genkan, madara, mangadex, webtoon }
+const seriesParsers: Record<string, SeriesParser> = { 'asura-novel': asuraNovel, fanfox, genkan, madara, mangadex, webtoon }
 const frontPageParsers: Record<string, FrontPageParser> = { asura, flame, mangagalaxy, mangastream }
 
 const MAX_JOBS_PER_HOST = 3

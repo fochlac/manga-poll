@@ -1,3 +1,4 @@
+import { PAID } from './parser/compare-chapters'
 import { openFile } from './utils/db'
 import { getUrlKey } from './utils/keys'
 
@@ -48,6 +49,11 @@ export function updateUrl (source: Source, { url, chapter, host, lockedUntil }: 
     // the source might have been deleted while it was scraped
     if (!stored) return
 
+    if (stored.lockedUntil === PAID && lockedUntil === 0) {
+        // new for everyone who waits for the free chapters
+        stored.created = Date.now()
+        getChapters(source.id).sort(compareUrls)
+    }
     Object.assign(stored, { url, chapter, host }, lockedUntil !== undefined && { lockedUntil })
     save()
 }

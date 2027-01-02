@@ -14,6 +14,7 @@ What the product must do. How it works is described in [clients.md](clients.md) 
 - A chapter is read if it is older than the `hide` timestamp or if its id is part of `hiddenChapters`.
 - "Hide all" and reading the last unread chapter move `hide` to the latest known chapter and clear `hiddenChapters`.
 - Asura releases chapters for subscribers first, they are free after 6 hours. Locked chapters are listed with the remaining time, but they aren't part of the badges, opening them doesn't mark them as read and their page isn't tracked. They unlock without a request.
+- Chapters of Asura novels have to be bought first and become free after weeks. They are shown with a coin and treated like other locked chapters. On the day they become free they are new, even if "Hide all" was used in the meantime.
 - Clients load all chapters since `hide`, 150 older ones and at least 2 per series. Scrolling loads 100 more, the details load all chapters of a series.
 - A chapter counts as read by scrolling through half of a long page, after more than 10 scroll events or clicks, or by reopening it 10 times.
 
