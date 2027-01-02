@@ -66,27 +66,54 @@ export function createSync (db, api) {
         })
     }
 
-    async function refresh ({ prune = false } = {}) {
-        await sync({ force: true })
+    async function loadChapters ({ canPrune, limit } = {}) {
+        const time = Date.now()
+        const { sourceIds, maxOld, hide } = await db.urls.getRefreshState()
+        const urls = sourceIds.length ? await api.Urls.read(sourceIds, limit || maxOld, hide, 2) : []
+        const oldIds = new Set(urls.filter(({ created }) => created < hide).map(({ id }) => id))
+        const refresh = { time, sourceIds, hasMore: oldIds.size >= (limit || maxOld) }
+        const prune = Boolean(await canPrune?.())
+        await db.urls.import(urls, { requestedIds: sourceIds, prune, refresh })
+        return refresh
+    }
 
-        const requestedIds = (await db.sources.read()).map(({ id }) => id)
-        const urls = requestedIds.length
-            ? await api.Urls.read(requestedIds, await db.urls.getMaxOld(), await db.urls.getHide(), 2)
-            : []
-        await db.urls.import(urls, { requestedIds, prune })
+    /*
+     * Loads the changes of the account and all chapters. Only one context does this at the same time.
+     * canPrune: async function, if it returns true chapters that weren't loaded again are dropped
+     * limit: number of old chapters, maxOld by default
+     * hasMore: false if the server has no older chapters
+     */
+    function refresh (options) {
+        return withLock('refresh', async () => {
+            await sync({ force: true })
+            return loadChapters(options)
+        })
+    }
+
+    // Loads the chapters only if there are series which weren't part of the last refresh. Does nothing if popup or service
+    // worker were faster.
+    function loadMissing ({ force = false } = {}) {
+        return withLock('refresh', async () => {
+            await sync({ force })
+            const { isComplete } = await db.urls.getRefreshState()
+            if (!isComplete) {
+                await loadChapters()
+            }
+        })
     }
 
     async function follow (rawSource) {
         const source = await api.Source.insert(rawSource)
         await db.sources.add(source)
         // the story is stored, missing chapters or a failed sync are repaired with the next refresh
-        refresh().catch(console.error)
+        loadMissing().catch(console.error)
         return source
     }
 
     return {
         sync,
         refresh,
+        loadMissing,
         follow,
         connect: (key) => withLock('sync', async () => {
             const { valid, payload } = await api.Link.read(key)

@@ -124,3 +124,72 @@ test('the popup offers to follow the series of the current page', async ({ serve
         await popup.close()
     }
 })
+
+test.describe('number of requests', () => {
+    const FETCH = '/api/urls/fetch'
+    const chapters = [1, 2].map((number) => createChapter(aaa, number, { age: (3 - number) * HOUR }))
+
+    async function start (server, browser) {
+        await server.start({ sources: [aaa, bbb], chapters: [...chapters, createChapter(bbb, 1, { age: HOUR })], accounts: [createAccount({ sources: [aaa], lastSeen: 0 })] })
+        await connect(browser, '2')
+    }
+    const settled = (traffic) => expect.poll(() => traffic.requests.every(({ status }) => status)).toBe(true)
+
+    test('following loads the chapters once', async ({ server, traffic, browser1 }) => {
+        await start(server, browser1)
+        traffic.answer('POST', '/api/sources', () => ({ status: 200, json: { valid: true, payload: bbb } }))
+        const { page, banner, follow } = await openReaderPage(browser1, mangaSites.madara.series)
+        await banner.waitFor({ state: 'attached' })
+        const count = traffic.sent('POST', FETCH).length
+        await follow()
+        await expect.poll(browser1.badge).toBe('3')
+        // the alarm runs after everything that was caused by following
+        await browser1.runAlarms()
+        await expect.poll(() => traffic.sent('POST', FETCH).length).toBe(count + 2)
+        await settled(traffic)
+        expect(traffic.sent('POST', FETCH)).toHaveLength(count + 2)
+        expect(traffic.operations()).toEqual([{ type: 'follow', id: 'bbb' }])
+        await page.close()
+    })
+
+    test('a popup does not load the chapters again after a refresh, but changes of the account', async ({ server, api, traffic, browser1 }) => {
+        await start(server, browser1)
+        await settled(traffic)
+        const count = traffic.sent('POST', FETCH).length
+        await api.sync([{ type: 'read', id: chapters[0].id }])
+        const popup = await browser1.openPopup()
+        await expect.poll(popup.tabBadge).toBe('1')
+        await settled(traffic)
+        expect(traffic.sent('POST', FETCH)).toHaveLength(count)
+        await popup.close()
+
+        // a new series of the account needs its chapters
+        await api.sync([{ type: 'follow', id: 'bbb' }])
+        const next = await browser1.openPopup()
+        await expect.poll(next.tabBadge).toBe('2')
+        await settled(traffic)
+        expect(traffic.sent('POST', FETCH)).toHaveLength(count + 1)
+        await next.refreshTimer.click()
+        await expect.poll(() => traffic.sent('POST', FETCH).length).toBe(count + 2)
+    })
+
+    test('nothing is loaded in the background, but as soon as the page is visible again', async ({ server, traffic, browser1 }) => {
+        await start(server, browser1)
+        const popup = await browser1.openPopup({ fakeClock: true })
+        await expect.poll(popup.tabBadge).toBe('2')
+        const setHidden = (hidden) => popup.page.evaluate((hidden) => {
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+            document.dispatchEvent(new Event('visibilitychange'))
+        }, hidden)
+        await settled(traffic)
+        const count = traffic.sent('POST', FETCH).length
+        await setHidden(true)
+        await popup.advance(3 * MINUTE)
+        // a change is still sent
+        await popup.markRead('Story AAA', 1)
+        await expect.poll(traffic.operations).toHaveLength(1)
+        expect(traffic.sent('POST', FETCH)).toHaveLength(count)
+        await setHidden(false)
+        await expect.poll(() => traffic.sent('POST', FETCH).length).toBe(count + 1)
+    })
+})

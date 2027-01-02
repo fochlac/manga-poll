@@ -1,50 +1,39 @@
-export const createSchedule = ({ isActive = false, interval = 0, callback = Function.prototype, updater } = {}) => {
+// The computer might have been asleep, timers don't count this time everywhere.
+const MAX_TIMEOUT = 15 * 1000
+
+/*
+ * Calls callback every `interval` ms. Nothing happens while the page is in the background, if it was due in the meantime it
+ * is done as soon as the page is visible again. updater is called with the times of the last and the next run.
+ */
+export function createSchedule ({ interval, callback, updater }) {
     let nextPing = 0
-    let lastPing = 0
-    const callCallback = () => {
-        if (nextPing && nextPing <= Date.now()) {
-            callback()
-            lastPing = nextPing
-            nextPing = nextPing + interval > Date.now() ? nextPing + interval : Date.now() + interval
+    let timer = null
+
+    // lastPing: time of the last run, it might have been done by another page
+    function start (lastPing) {
+        nextPing = lastPing + interval
+        updater(lastPing, nextPing)
+        check()
+    }
+
+    function trigger () {
+        start(Date.now())
+        callback()
+    }
+
+    function check () {
+        clearTimeout(timer)
+        if (!nextPing || document.hidden) return
+
+        const remaining = nextPing - Date.now()
+        if (remaining <= 0) {
+            trigger()
         }
-        typeof updater === 'function' && updater(lastPing, nextPing)
-    }
-
-    if (isActive && interval) {
-        nextPing = Date.now() - 1
-        callCallback()
-    }
-
-    let timer = setInterval(callCallback, 100)
-
-    return {
-        setInterval (newInterval) {
-            if (typeof newInterval !== 'number') {
-                throw new Error('use a number')
-            }
-            nextPing = nextPing - interval + newInterval
-            interval = newInterval
-            callCallback()
-        },
-        setCallback (cb) {
-            callback = cb
-        },
-        start () {
-            callback()
-            lastPing = Date.now()
-            nextPing = Date.now() + interval
-            timer = setInterval(callCallback, 100)
-        },
-        triggerInstantly () {
-            callback()
-            lastPing = Date.now()
-            nextPing = Date.now() + interval
-            typeof updater === 'function' && updater(lastPing, nextPing)
-        },
-        stop () {
-            clearInterval(timer)
-            nextPing = 0
-            lastPing = 0
+        else {
+            timer = setTimeout(check, Math.min(remaining, MAX_TIMEOUT))
         }
     }
+    document.addEventListener('visibilitychange', check)
+
+    return { start, trigger }
 }
