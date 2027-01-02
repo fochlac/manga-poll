@@ -1,5 +1,4 @@
 import { useDispatch } from '../../utils/atom'
-import { getQuery } from '../../utils/query-params'
 import { H5, SmallerText } from '../atoms/Typography'
 import { Overlay } from '../molecules/Overlay'
 
@@ -7,7 +6,7 @@ export function Impressum ({ hideOverlay}) {
     const dispatch = useDispatch()
 
     return (
-        <Overlay visible={!hideOverlay} onClose={() => dispatch('overlay', null)} title="Legal Disclosure and Privacy Policy" instantVisible={getQuery().has('impressum')}>
+        <Overlay visible={!hideOverlay} onClose={() => dispatch('overlay', null)} title="Legal Disclosure and Privacy Policy">
             <H5>Information in accordance with Section 5 TMG</H5>
             <b>
                 <SmallerText>Florian Riedel</SmallerText>

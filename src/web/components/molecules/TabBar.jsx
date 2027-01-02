@@ -13,7 +13,6 @@ const Bar = styled.nav`
     display: flex;
     justify-content: space-between;
     align-items: center;
-    flex-direction: row;
     padding: 0 max(calc((100vw - 800px) / 3), 16px) 0 max(16px, calc((100vw - 800px) / 3));
     flex-shrink: 0;
     z-index: 20;
@@ -25,37 +24,36 @@ const Tab = styled.a`
     user-select: none;
     line-height: ${({small}) => small ? 28 : 36}px;
     height: 100%;
-    flex-basis: ${({count}) => `${Math.floor(1 / count * 100)}%`};
+    flex-basis: 50%;
     flex-grow: 1;
     text-align: center;
     justify-content: center;
     color: var(--font);
 `
 
-const NavigationTab = ({ children, link, count, small }) => {
+const NavigationTab = ({ children, link, small }) => {
     const dispatch = useDispatch()
-    const routeKey = useSelector((store) => store.route?.key)
+    const routeKey = useSelector((store) => store.route.key)
 
     return (
-        <Tab small={small} onClick={() => dispatch('navigate', link)} active={routeKey === link} count={count}>
+        <Tab small={small} onClick={() => dispatch('navigate', link)} active={routeKey === link}>
             {children}
         </Tab>
     )
 }
 
 export function TabBar ({ small }) {
-    const { urls } = useSelector((store) => ({ urls: store.urls }))
-    const newUrls = urls?.newUrls || []
+    const { newUrls } = useSelector((store) => store.urls)
     const newCount = newUrls.filter((url) => !isLocked(url)).length
     // updates the count until all chapters are available
     useLock(newUrls.find(isLocked))
 
     return (
         <Bar small={small}>
-            <NavigationTab small={small} link={URL_LIST} count={2}>
-                <Badge small={small} value={newCount > 0 ? newCount : null}>Feed</Badge>
+            <NavigationTab small={small} link={URL_LIST}>
+                <Badge small={small} value={newCount}>Feed</Badge>
             </NavigationTab>
-            <NavigationTab small={small} link={BOOKMARKS} count={2}>Stories</NavigationTab>
+            <NavigationTab small={small} link={BOOKMARKS}>Stories</NavigationTab>
         </Bar>
     )
 }

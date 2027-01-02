@@ -14,6 +14,16 @@ const LinkList = styled.div`
     font-size: 0.95rem;
 `
 
+const HostList = ({ hosts }) => (
+    <LinkList>
+        {hosts?.map(({ name, url }) => (
+            <Link key={name} newTab href={url} style={{ marginRight: 4 }}>
+                {name}
+            </Link>
+        ))}
+    </LinkList>
+)
+
 export function SupportedHosts () {
     const dispatch = useDispatch()
     const hosts = useSelector((state) => state.hosts)
@@ -27,23 +37,11 @@ export function SupportedHosts () {
     return (
         <Fragment>
             <H6>Supported Pages</H6>
-            <LinkList>
-                {hosts?.stable?.map((host) => (
-                    <Link key={host.name} newTab href={host.url} style={{ marginRight: 4 }}>
-                        {host.name}
-                    </Link>
-                ))}
-            </LinkList>
-            {!!hosts?.unstable?.length &&
+            <HostList hosts={hosts?.stable} />
+            {hosts?.unstable.length > 0 &&
                 <SmallerText>These Pages had some problems recently – they might or might not work:</SmallerText>
             }
-            <LinkList>
-                {hosts?.unstable?.map((host) => (
-                    <Link key={host.name} newTab href={host.url} style={{ marginRight: 4 }}>
-                        {host.name}
-                    </Link>
-                ))}
-            </LinkList>
+            <HostList hosts={hosts?.unstable} />
             <SmallerText>
                 <span>Many other pages can work as well, if they use the </span>
                 <Link href="https://themeforest.net/item/madara-wordpress-theme-for-manga/20849828" newTab>

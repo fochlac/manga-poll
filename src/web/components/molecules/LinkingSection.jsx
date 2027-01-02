@@ -1,8 +1,7 @@
-import { createRef } from 'preact'
+import { Fragment } from 'preact'
 import { useRef, useState } from 'preact/hooks'
 import styled from 'styled-components'
-import { useSafeState } from '../../hooks/use-safe-state'
-import { useDispatch, useSelector } from '../../utils/atom'
+import { useDispatch } from '../../utils/atom'
 import { Alert } from '../atoms/Alert'
 import { Button } from '../atoms/Button'
 import { Input } from '../atoms/Input'
@@ -31,48 +30,26 @@ const GENERATE_ERROR = 'Unable to generate a link-number, please try again later
 
 export function LinkingSection () {
     const dispatch = useDispatch()
-    const link = useSelector(({ link }) => link)
-    const [{ key }, setKey] = useState({ key: '' })
-    const [error, setError] = useSafeState('')
-    const [linking, setLinking] = useSafeState(false)
-    const inputs = useRef([createRef(), createRef(), createRef()])
+    const [parts, setParts] = useState(['', '', ''])
+    const [error, setError] = useState('')
+    const [linking, setLinking] = useState(false)
+    const columnRef = useRef()
 
-    if (link?.key) return null
-    const onInput = (inputNo = 0) => (e) => {
-        const input = e.target.value.replace(/\D+/g, '')
-        let start = ''
-        if (inputNo > 0) {
-            start = key.slice(0, inputNo * 5)
-        }
-        const end = key.slice(inputNo * 5 + Math.max(5, input.length))
-        const center = `${input}     `.slice(0, Math.max(5, input.length))
-        setKey({ key: `${start}${center}${end}`.slice(0, 15) })
-        const focusTarget = Math.min(inputNo + Math.floor(input.length / 5), 2)
-        if (focusTarget === inputNo + 1 && key.slice(focusTarget * 5, (focusTarget + 1) * 5).replace(/\D+/g, '').length) {
-            inputs.current[focusTarget].current.select()
-        }
-        else if (focusTarget !== inputNo) {
-            inputs.current[focusTarget].current.focus()
+    // the numbers that don't fit into the input, e.g. of a pasted key, are part of the next ones
+    const onInput = (index, value) => {
+        const digits = value.replace(/\D+/g, '')
+        setParts(parts.map((part, no) => no < index ? part : digits.slice((no - index) * 5, (no - index + 1) * 5) || (no === index ? '' : part)))
+        const next = Math.min(index + Math.floor(digits.length / 5), 2)
+        if (next !== index) {
+            columnRef.current.querySelectorAll('input')[next].select()
         }
     }
 
-    const onConnect = () => {
-        const digits = key.replace(/\D+/g, '')
-        if (digits.length !== 15) {
-            return setError(LINK_ERROR)
-        }
+    const run = (message, ...action) => {
         setError('')
         setLinking(true)
-        dispatch('connectToLink', digits)
-            .then(() => setKey({ key: '' }))
-            .catch(() => setError(LINK_ERROR))
-            .finally(() => setLinking(false))
-    }
-    const onGenerate = () => {
-        setError('')
-        setLinking(true)
-        dispatch('createNewLink')
-            .catch(() => setError(GENERATE_ERROR))
+        dispatch(...action)
+            .catch(() => setError(message))
             .finally(() => setLinking(false))
     }
 
@@ -86,36 +63,25 @@ export function LinkingSection () {
             )}
             {linking && <ProgressIndeterminate />}
             <FlexRow align="space-around" flip={500}>
-                <LinkingColumn>
+                <LinkingColumn ref={columnRef}>
                     <FlexRow>
                         <SmallerText>Enter an existing link-number</SmallerText>
                     </FlexRow>
                     <FlexRow>
-                        <LinkInput
-                            ref={inputs.current[0]}
-                            value={key.slice(0, 5).replace(/\s+/g, '')}
-                            onInput={onInput(0)}
-                        />
-                        {'-'}
-                        <LinkInput
-                            ref={inputs.current[1]}
-                            value={key.slice(5, 10).replace(/\s+/g, '')}
-                            onInput={onInput(1)}
-                        />
-                        {'-'}
-                        <LinkInput
-                            ref={inputs.current[2]}
-                            value={key.slice(10, 15).replace(/\s+/g, '')}
-                            onInput={onInput(2)}
-                        />
+                        {parts.map((part, index) => (
+                            <Fragment key={index}>
+                                {index > 0 && '-'}
+                                <LinkInput value={part} onInput={(e) => onInput(index, e.target.value)} />
+                            </Fragment>
+                        ))}
                     </FlexRow>
-                    <Button style={{ marginTop: 8, width: '100%' }} onClick={onConnect}>Submit</Button>
+                    <Button style={{ marginTop: 8, width: '100%' }} onClick={() => run(LINK_ERROR, 'connectToLink', parts.join(''))}>Submit</Button>
                 </LinkingColumn>
                 <LinkingColumn>
                     <FlexRow>
                         <SmallerText>or generate a new link-number.</SmallerText>
                     </FlexRow>
-                    <Button style={{ marginTop: 'auto', width: '100%' }} onClick={onGenerate}>Generate</Button>
+                    <Button style={{ marginTop: 'auto', width: '100%' }} onClick={() => run(GENERATE_ERROR, 'createNewLink')}>Generate</Button>
                 </LinkingColumn>
             </FlexRow>
         </div>
