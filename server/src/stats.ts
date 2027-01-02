@@ -37,11 +37,6 @@ const UNSTABLE_COUNT = 10
 
 export { logWarning } from './warnings'
 
-// Only left for the import in scheduler.ts, the statistics aren't cached anymore.
-export function resetStatsCache () {
-    return
-}
-
 export function createStatsEndpoints (app) {
     app.use((req, _res, next) => {
         countUser(req.headers.msuid)

@@ -15,7 +15,8 @@ declare global {
     }
 }
 
-const [urls, save] = openFile<Url>('urls.json')
+// writing 50 MB blocks the server, and during a run new chapters arrive all the time
+const [urls, save] = openFile<Url>('urls.json', 60 * 1000)
 const chaptersBySource = new Map<string, Url[]>()
 
 Object.values(urls).forEach(addToSource)

@@ -1,7 +1,6 @@
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { resolve } from 'path'
 
-const WRITE_DELAY = 500
 const dbFolder = process.env.DB_PATH || resolve(__dirname, '../../db')
 
 // files with changes which aren't stored yet
@@ -39,10 +38,10 @@ function readFile (path: string) {
 }
 
 /*
- * Returns the content of the file, and a function which stores it together with all changes of the next 500 ms. The file
- * gets replaced in one step, so a crash can't leave a partially written file.
+ * Returns the content of the file, and a function which stores it together with all changes until `delay` is over. The
+ * file gets replaced in one step, so a crash can't leave a partially written file.
  */
-export function openFile<T> (name: string): [data: Record<string, T>, save: () => void] {
+export function openFile<T> (name: string, delay = 500): [data: Record<string, T>, save: () => void] {
     const path = resolve(dbFolder, name)
     const data = readFile(path)
     let timeout: NodeJS.Timeout
@@ -65,7 +64,7 @@ export function openFile<T> (name: string): [data: Record<string, T>, save: () =
     return [data, () => {
         if (!pending.has(write)) {
             pending.add(write)
-            timeout = setTimeout(write, WRITE_DELAY)
+            timeout = setTimeout(write, delay)
         }
     }]
 }
