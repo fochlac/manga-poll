@@ -371,7 +371,7 @@ Limits:
 | --- | --- | --- |
 | Parallel jobs | `THREADS` | `scrape.ts` |
 | Parallel jobs per host (last two parts of the name) | 3 | `scrape.ts` |
-| Start of two requests to the same host | At least 250 ms between them | `parser/request.ts` |
+| Start of two requests to the same host | At least 500 ms between them, 250 ms for `api.mangadex.org` (it allows 5 per second) | `parser/request.ts` |
 | Time until the headers arrive, and again until the end of the body | 15 s each | `utils/fetch.ts` |
 | Timeouts in a row until a host is skipped for the rest of the run | 3 | `parser/request.ts` |
 | A page in Chromium | 60 s | `parser/cloudflare.ts` |
@@ -603,7 +603,7 @@ A refactoring must not break these:
 - The worker is loaded from the folder of the compiled `scheduler.js`. Tests of the scheduler need a build, `scrape()` can be tested without a thread.
 - `madara`, `genkan`, `mangastream`, `flame` and `mangagalaxy` work with a fake site on `http://localhost:<port>`. The host in the ids is then `localhost:<port>`. Don't use `127.0.0.1`, it becomes `0.1:<port>`.
 - `asura`, `mangadex`, `fanfox` and `webtoon` contain fixed addresses or need `https`. Their requests must be intercepted.
-- Requests to the same host start 250 ms after each other. For Madara there are 5 seconds between the checks of new chapters if there are fewer than 5. Use 5 or more chapters for fast tests.
+- Requests to the same host start 500 ms after each other. For Madara there are 5 seconds between the checks of new chapters if there are fewer than 5. Use 5 or more chapters for fast tests.
 - All modules have state from the import on. Use a new process or `jest.isolateModules` for a clean start.
 
 ## Bugs and oddities found

@@ -2,8 +2,10 @@ import { fetch, headers } from '../utils/fetch'
 import { pause } from '../utils/timing'
 import { testForCloudFlare } from './cloudflare'
 
-// Minimum time between the start of two requests to the same host. MangaDex allows 5 per second.
-const REQUEST_INTERVAL = 250
+// Minimum time between the start of two requests to the same host
+const REQUEST_INTERVAL = 500
+// the API of MangaDex allows 5 requests per second, and there is one for each series
+const REQUEST_INTERVALS: Record<string, number> = { 'api.mangadex.org': 250 }
 // a host is skipped until the end of the run after this many timeouts in a row
 const MAX_TIMEOUTS = 3
 
@@ -29,7 +31,7 @@ export async function fetchPage (url: string, options: Record<string, unknown> =
     const { host } = new URL(url)
     const state = hosts[host] = hosts[host] || { nextRequest: 0, timeouts: 0 }
     const delay = state.nextRequest - Date.now()
-    state.nextRequest = Date.now() + Math.max(delay, 0) + REQUEST_INTERVAL
+    state.nextRequest = Date.now() + Math.max(delay, 0) + (REQUEST_INTERVALS[host] || REQUEST_INTERVAL)
     if (delay > 0) {
         await pause(delay)
     }

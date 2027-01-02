@@ -39,8 +39,8 @@ it('should have a pause between two requests to the same host', async () => {
     expect(fetch).toHaveBeenCalledTimes(3)
     const delays = pause.mock.calls.map(([delay]) => delay)
     expect(delays).toHaveLength(2)
-    expect(delays[0]).toBeGreaterThan(200)
-    expect(delays[1]).toBeGreaterThan(delays[0] + 200)
+    expect(delays[0]).toBeGreaterThan(400)
+    expect(delays[1]).toBeGreaterThan(delays[0] + 400)
 })
 
 it('should skip a host after several timeouts, but report every series', async () => {

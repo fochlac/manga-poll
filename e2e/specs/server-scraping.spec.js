@@ -108,7 +108,7 @@ test.describe('scheduled scraping', () => {
     })
 
     test('a site never gets more than 3 requests at the same time', async ({ server, api, sites }) => {
-        const series = Array.from({ length: 10 }, (_, index) => sites.madara.addSeries({ slug: `story-${index}`, chapters: [1, 2, 3, 4, 5] }))
+        const series = Array.from({ length: 6 }, (_, index) => sites.madara.addSeries({ slug: `story-${index}`, chapters: [1, 2, 3, 4, 5] }))
         const sources = series.map(({ slug, source }) => ({ id: slug, created: 1, ...source }))
         let active = 0
         let maxActive = 0
@@ -118,8 +118,8 @@ test.describe('scheduled scraping', () => {
             res.on('close', () => {
                 active -= 1
             })
-            // slower than the pause between two requests
-            await new Promise((resolve) => setTimeout(resolve, 700))
+            // slower than 3 pauses between two requests
+            await new Promise((resolve) => setTimeout(resolve, 2000))
             return false
         }
         await server.start({ sources, accounts: [createAccount({ sources })] })
