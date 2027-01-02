@@ -43,7 +43,7 @@ export function isPublicUrl (url: unknown): url is string {
 }
 
 // Runs for each connection and its result is used for it, so the name can't change its address after the check.
-function publicLookup (hostname: string, options: dns.LookupOptions, callback: (...args: unknown[]) => void) {
+export function publicLookup (hostname: string, options: dns.LookupOptions, callback: (...args: unknown[]) => void) {
     dns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
         if (error) {
             return callback(error)

@@ -46,12 +46,20 @@ export function getHost (url) {
     return host
 }
 
-export function parseNAgoDateString (dateString) {
-    const baseDate = new Date()
-    baseDate.setHours(0, 0, 0, 0)
+export function getStartOfDay () {
+    return new Date().setHours(0, 0, 0, 0)
+}
+
+// Returns today at 0:00, if the text isn't a date
+export function parseDate (text: string) {
+    const time = new Date(text).getTime()
+    return isNaN(time) ? getStartOfDay() : time
+}
+
+export function parseNAgoDateString (dateString: string) {
     const amount = Number(dateString.match(/\d+/)?.[0])
     if (isNaN(amount)) {
-        return baseDate.getTime()
+        return getStartOfDay()
     }
     if (dateString.includes('econd')) {
         return Date.now() - amount * 1000
@@ -70,19 +78,21 @@ export function parseNAgoDateString (dateString) {
     }
     const date = new Date()
     if (dateString.includes('onth')) {
-        date.setMonth(date.getMonth() - amount)
-        return date.getTime()
+        return date.setMonth(date.getMonth() - amount)
     }
     if (dateString.includes('ear')) {
-        date.setFullYear(date.getFullYear() - amount)
-        return date.getTime()
+        return date.setFullYear(date.getFullYear() - amount)
     }
 
-    return baseDate.getTime()
+    return getStartOfDay()
 }
 
-export function createAttributeEqualityChecker (obj1, obj2) {
-    return (key) => {
-        return obj1[key] === obj2[key]
-    }
+export function joinUrl (...parts: string[]) {
+    const [protocol, ...segments] = (parts.join('/') + '/').split(/\/+/g)
+
+    return `${protocol}//${segments.filter((segment) => segment.length).join('/')}`
+}
+
+export function getLastPathSegment (url?: string) {
+    return url?.split('/').filter((segment) => segment.trim().length).pop()
 }

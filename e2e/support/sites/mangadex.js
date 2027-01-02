@@ -18,6 +18,7 @@ module.exports = {
             if (path === `/manga/${mangaId}/feed`) {
                 const limit = Number(url.searchParams.get('limit')) || 100
                 const offset = Number(url.searchParams.get('offset')) || 0
+                const languages = url.searchParams.getAll('translatedLanguage[]')
                 const items = [
                     ...chapters.slice().reverse().map(({ id, number, released, language = 'en' }) => ({
                         id: id || `${slug}-ch-${number}`,
@@ -29,7 +30,10 @@ module.exports = {
                         }
                     })),
                     ...extraFeedItems
-                ]
+                ].filter(({ attributes }) => !languages.length || languages.includes(attributes.translatedLanguage))
+                if (url.searchParams.get('order[publishAt]') === 'desc') {
+                    items.sort((a, b) => Date.parse(b.attributes.publishAt) - Date.parse(a.attributes.publishAt))
+                }
                 return json({ result: 'ok', total: items.length, data: items.slice(offset, offset + limit) })
             }
             if (path === `/manga/${mangaId}`) {

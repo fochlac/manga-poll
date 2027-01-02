@@ -128,6 +128,21 @@ test.describe('parsers', () => {
         expect(updated.find(({ chapter }) => chapter === '12 (Vol. 3)').id).toBe(`fanfox.net--${source.id}--12Vol.3`)
     })
 
+    test('covers from fmcdn.mfcdn.net are not used', async ({ server, api, sites }) => {
+        await server.start({ accounts: [createAccount()] })
+        const series = sites.fanfox.addSeries({
+            slug: 'fox-cover',
+            description: 'A FanFox story.',
+            image: 'https://fmcdn.mfcdn.net/store/manga/1/cover.jpg',
+            chapters: [1, 2]
+        })
+        const source = await api.follow(series.source)
+        const { lastModified } = await api.account()
+        await server.scrape()
+        // a request to this host would make the test fail
+        expect(await api.account()).toMatchObject({ lastModified, sources: [{ id: source.id, description: '', imageUrl: '' }] })
+    })
+
     test('mangadex with pagination, English filter, dedup, and cover/description', async ({ server, api, sites }) => {
         await server.start({ accounts: [createAccount()] })
         const chapters = Array.from({ length: 102 }, (_, index) => ({
@@ -158,9 +173,19 @@ test.describe('parsers', () => {
             imageUrl: expect.stringMatching(/^\/images\/img_.*\.jpg$/)
         })
 
+        // later runs only read the newest chapters
+        const before = sites.mangadex.requests.length
         series.addChapter(103)
         await server.scrape()
         expect((await api.chapters(source.id)).map(({ chapter }) => chapter)).toContain('103')
+        await server.scrape()
+        expect(sites.mangadex.requests.slice(before)).toHaveLength(3)
+
+        // a replaced older chapter is found at the latest after 6 hours
+        series.chapters.find(({ number }) => number === 50).id = 'new-translation'
+        await server.advance(6 * HOUR)
+        await server.scraped()
+        expect((await api.chapters(source.id)).find(({ chapter }) => chapter === '50').url).toBe('https://mangadex.org/chapter/new-translation/1')
 
         const storedUrls = await server.readDbFlushed('urls')
         expect(Object.values(storedUrls).filter(({ sourceId }) => sourceId === source.id)).toHaveLength(103)
@@ -204,11 +229,18 @@ test.describe('parsers', () => {
         })
     })
 
+    test('reaper series can not be followed, the site is not supported anymore', async ({ server, api, sites }) => {
+        await server.start({ accounts: [createAccount()] })
+        const series = sites.reaper.addSeries({ slug: 'reaper-lord', chapters: [1, 2] })
+        expect((await api.post('/sources', series.source)).status).toBe(500)
+        expect((await api.get('/sources')).payload).toEqual([])
+        expect(sites.reaper.requests).toEqual([])
+    })
+
     for (const [siteName, host, slug] of [
         ['mangastream', 'mangastream.example', 'stream-sage'],
         ['mangagalaxy', 'mangagalaxy.example', 'galaxy-knight'],
         ['flame', 'flame.example', 'flame-emperor'],
-        ['reaper', 'reaperscans.com', 'reaper-lord'],
         ['asura', 'asurascans.com', 'asura-blade']
     ]) {
         test(`${siteName} front page parser`, async ({ server, api, sites }) => {

@@ -1,8 +1,7 @@
 import { CheerioAPI } from 'cheerio'
-import { parseNAgoDateString } from '../utils/parse'
+import { getLastPathSegment, normalizeAsuraMangaId, parseNAgoDateString } from '../utils/parse'
 import { createParser } from './generic-parser'
 
-const TYPE = 'asura'
 const BASEURL = 'https://asurascans.com'
 
 const lockCache = new WeakMap<CheerioAPI, Record<string, number>>()
@@ -35,7 +34,6 @@ export function getChapterLocks ($: CheerioAPI): Record<string, number> {
 }
 
 export const asura = createParser({
-    TYPE,
     normalizeTitle: (title) => title.slice(0, 30).replace(/[\W_]+/g, ''),
     selectSeriesEntries: ($) => $('a.font-bold[href^="/comics/"]').filter((_index, elem) => {
         const href = $(elem).attr('href')
@@ -45,23 +43,21 @@ export const asura = createParser({
 
         return $(elem).closest('div.grid.grid-cols-12').find('a[href*="/chapter/"]').length > 0
     }),
-    getSeriesUrl: ($, elem) => BASEURL + $(elem).attr('href').replace(/-([a-z0-9]{8})$/, '-'),
+    getSeriesUrl: ($, elem) => BASEURL + normalizeAsuraMangaId($(elem).attr('href')),
     getSeriesTitle: ($, elem) => $(elem).text(),
-    getMangaId: ({ url }) => url?.split('/').filter((str) => str.trim().length).slice(-1)[0].replace(/-([a-z0-9]{8})$/, '-'),
-    getChapters: ({$, elem, host}) => {
+    getMangaId: (url) => normalizeAsuraMangaId(getLastPathSegment(url)),
+    getChapters: ({ $, elem, host }) => {
         const locks = getChapterLocks($)
         const chapters = $(elem).closest('div.grid.grid-cols-12').find('a[href*="/chapter/"]').toArray()
         return chapters.map((link) => {
             const path = $(link).attr('href')
-            const url = BASEURL + path
-            const rawDate = parseNAgoDateString($(link).find('time').text())
 
             return {
-                url,
+                url: BASEURL + path,
                 chapter: String(path).match(/\/chapter\/([\d.]+)/)?.[1],
                 host,
-                created: rawDate,
-                lockedUntil: locks[path]
+                lockedUntil: locks[path],
+                getCreated: () => parseNAgoDateString($(link).find('time').text())
             }
         })
     }

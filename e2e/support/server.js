@@ -71,7 +71,6 @@ function createServer ({ folder, gateway }) {
                         PLAYWRIGHT_BROWSERS_PATH: path.join(paths.build, 'no-browsers'),
                         MANGA_GAPI_SERVER_KEY: '',
                         ENVM: '',
-                        E2E_CONTROL: '1',
                         E2E_GATEWAY_PORT: String(gateway.port),
                         E2E_PAUSE_FACTOR: String(pauseFactor),
                         ...env
@@ -133,6 +132,9 @@ function createServer ({ folder, gateway }) {
 
         // Skips time on the server, all timers that are due are executed. The clock of the browsers isn't changed.
         advance: (ms) => request({ type: 'advance', ms }),
+
+        // The worker thread of the active run dies, the server itself keeps running.
+        crashScraper: () => request({ type: 'crashScraper' }),
 
         // Waits until the scraper isn't running. It also runs after each start and for new sources.
         scraped: () => waitFor(() => count(SCRAPE_STARTED) <= count(SCRAPE_FINISHED), 'The scraper is still running.', 30000),

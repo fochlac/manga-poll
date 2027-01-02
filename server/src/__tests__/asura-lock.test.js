@@ -3,23 +3,24 @@
 import { mkdtempSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { Readable } from 'stream'
 
 // not hoisted by the transform, the modules have to be required afterwards
 jest.mock('node-fetch', () => jest.fn())
-jest.mock('playwright-extra', () => ({ chromium: { use: () => null } }))
-jest.mock('puppeteer-extra-plugin-stealth', () => () => null)
+// jest 26 doesn't pass it to the tests
+global.AbortController = require('vm').runInThisContext('AbortController')
 
 const HOUR = 60 * 60 * 1000
 const PATH = '/comics/some-story-c987e2a8'
 const source = { id: 'story', type: 'asura', title: 'Some Story', mangaId: 'some-story-', url: 'https://asurascans.com/comics/some-story-' }
 
+const { Response } = jest.requireActual('node-fetch')
 let fetch, parser, storage
 
 beforeAll(() => {
     process.env.DB_PATH = mkdtempSync(join(tmpdir(), 'manga-asura-'))
     fetch = require('node-fetch')
-    parser = require('../parser')
-    require('../parser/parse-asura')
+    parser = require('../parser/parse-asura').asura
     storage = require('../url-storage')
 })
 
@@ -41,8 +42,8 @@ const createPage = (numbers, props) => `
 // the same steps as in the scheduler
 async function scrape (chapters, props = JSON.stringify({ chapters: [1, chapters.map((entry) => [0, entry])] })) {
     const body = createPage(chapters.map(({ number }) => number[1]), props)
-    fetch.mockResolvedValue({ status: 200, text: () => Promise.resolve(body) })
-    const [{ urls, oldUrls }] = await parser.fetchFrontPage('asura', [source], storage.getUrls())
+    fetch.mockResolvedValue(new Response(Readable.from([Buffer.from(body)])))
+    const [{ urls, oldUrls }] = await parser.fetchFrontPage([source], { [source.id]: storage.getUrlsOfSources([source.id]) })
     oldUrls.forEach((url) => storage.updateUrl(source, url))
     urls.forEach(storage.addUrl(source))
     return { added: urls.length, updated: oldUrls.length }

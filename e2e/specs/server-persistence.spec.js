@@ -248,9 +248,7 @@ test.describe('startup migrations', () => {
         ])
     })
 
-    test('bug S12: following a reaper source should not silently lose it on restart', async ({ server, api, sites }) => {
-        // S12 (docs/server.md): POST /api/sources accepts reaperscans.com, but startup deletes it while leaving chapters orphaned.
-        test.fail()
+    test('following a reaper source should not silently lose it on restart', async ({ server, api, sites }) => {
         await server.start({ accounts: [createAccount()] })
         const series = sites.reaper.addSeries({ slug: 'doomed-reaper', chapters: [1, 2] })
         const created = await api.post('/sources', series.source)

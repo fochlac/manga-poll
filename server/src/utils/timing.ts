@@ -5,3 +5,5 @@ export function debounce (fn, time) {
         timer = setTimeout(() => fn(...args), time)
     }
 }
+
+export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
