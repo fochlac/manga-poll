@@ -2,8 +2,6 @@ import { createWrite, getDbPath, readFile } from './utils/db'
 import { getUrlKey } from './utils/keys'
 import { getHost, isAsuraHost, normalizeAsuraChapter, normalizeAsuraUrl } from './utils/parse'
 
-const urlsPath = getDbPath('urls.json')
-
 declare global {
     interface Url {
         id: string
@@ -18,173 +16,125 @@ declare global {
     }
 }
 
-const writeUrls = createWrite(urlsPath)
-const sourceIdMap = {}
-const createdIdMap = {}
-const createdLowerLimit: Record<string, number> = {}
+const ASURA_ADDRESS = /asura\.gg|nacm\.xyz|asuratoon\.com|asuracomics\.gg|asuracomic\.net|asurascans\.com/
 
-function migrateAsuraUrl (urls: Record<string, Url>, urlKey: string) {
-    const url = urls[urlKey]
-    if (!url) {
-        return false
-    }
+const PERIOD = 7 * 24 * 60 * 60 * 1000
 
-    const shouldNormalize =
-        isAsuraHost(url.host) ||
-        /(asura\.gg|nacm\.xyz|asuratoon\.com|asuracomics\.gg|asuracomic\.net|asurascans\.com)/.test(urlKey) ||
-        /(asura\.gg|nacm\.xyz|asuratoon\.com|asuracomics\.gg|asuracomic\.net|asurascans\.com)/.test(url.url || '')
+const urlsPath = getDbPath('urls.json')
+// the file is large, and the scraper would find lost chapters again
+const writeUrls = createWrite(urlsPath, 20 * 1000)
+const urls = readFile<Url>(urlsPath, migrateUrls, writeUrls)
+// ids of the chapters of each source, newest first
+const sourceIdMap = createSourceIdMap()
 
-    if (!shouldNormalize) {
-        return false
-    }
-
-    const normalizedUrl = normalizeAsuraUrl(url.url)
-    const normalizedHost = getHost(normalizedUrl)
-    const normalizedChapter = normalizeAsuraChapter(normalizedUrl, url.chapter)
-    const newKey = getUrlKey({ ...url, url: normalizedUrl, host: normalizedHost, chapter: normalizedChapter }, url.sourceId)
-
-    if (url.url === normalizedUrl && url.host === normalizedHost && url.chapter === normalizedChapter && urlKey === newKey) {
-        return false
-    }
-
-    url.url = normalizedUrl
-    url.host = normalizedHost
-    url.chapter = normalizedChapter
-    url.id = newKey
-    urls[newKey] = urls[newKey] || url
-    if (newKey !== urlKey) {
-        delete urls[urlKey]
-    }
-    return true
+function isValidUrl (key: string, { chapter }: Url) {
+    return !/[._-]$/.test(key) && /^\d[\d.-]*(\s\(Vol.\s\d+\))?$/.test(String(chapter))
 }
 
-const urls = readFile<Url>(
-    urlsPath,
-    (urls) => {
-        let modified = false
-        Object.keys(urls).forEach((urlKey) => {
-            const url = urls[urlKey]
-            if (migrateAsuraUrl(urls, urlKey)) {
-                modified = true
-            }
-            if (urlKey.includes('realmscans.xyz')) {
-                url.url = url.url.replace('realmscans.xyz', 'realmscans.to')
-                const newKey = getUrlKey(url, url.sourceId)
-                url.id = newKey
-                url.host = getHost(url.url)
-                urls[newKey] = url
-                delete urls[urlKey]
-                modified = true
-            }
-            if (url.host === 'nacm.xyz') {
-                url.host = getHost(url.url)
-                const newKey = getUrlKey(url, url.sourceId)
-                url.id = newKey
-                urls[newKey] = url
-                delete urls[urlKey]
-                modified = true
-            }
-        })
-        const uniqueMap = Object.values(urls).reduce((uniqueMap, url) => {
-            const duplicateUrlId = uniqueMap[url.url]
-            uniqueMap[url.url] = duplicateUrlId || url.id
+// address, host and number of a chapter with an outdated address
+function getCurrentAddress (key: string, url: Url): Pick<Url, 'url' | 'host' | 'chapter'> {
+    if (key.includes('realmscans.xyz')) {
+        const address = String(url.url).replace('realmscans.xyz', 'realmscans.to')
+        return { url: address, host: getHost(address), chapter: url.chapter }
+    }
+    if (isAsuraHost(url.host) || ASURA_ADDRESS.test(key) || ASURA_ADDRESS.test(url.url || '')) {
+        const address = normalizeAsuraUrl(url.url)
+        return { url: address, host: getHost(address || ''), chapter: normalizeAsuraChapter(address, url.chapter) }
+    }
+    return url
+}
 
-            return uniqueMap
-        }, {})
-        Object.keys(urls).forEach((urlKey) => {
-            const url = urls[urlKey]
-            if (
-                uniqueMap[url.url] !== urlKey ||
-                urlKey.endsWith('.') ||
-                urlKey.endsWith('-') ||
-                urlKey.endsWith('_') ||
-                String(url?.chapter).startsWith('.') ||
-                String(url?.chapter).startsWith('-') ||
-                String(url?.chapter).startsWith('_')
-            ) {
-                urls[uniqueMap[url.url]].url = urls[urlKey].url
-                delete urls[urlKey]
-                modified = true
-            }
-            else if (!/^[\d.-]+(\s\(Vol.\s\d+\))?$/.test(String(url?.chapter))) {
-                delete urls[urlKey]
-                modified = true
-            }
-            else if (!url) {
-                delete urls[urlKey]
-                modified = true
-            }
-            else {
-                const url = urls[urlKey]
-                addUrlToMaps(urls, url)
-            }
-        })
-        Object.keys(urls).forEach((urlKey) => {
-            const url = urls[urlKey]
-            addUrlToMaps(urls, url)
-        })
-        return modified
-    },
-    writeUrls
-)
+function migrateUrls (urls: Record<string, Url>) {
+    let modified = false
+    const remove = (key: string) => {
+        delete urls[key]
+        modified = true
+    }
 
-function addUrlToMaps (urls: Record<string, Url>, url:Url) {
-    const timeKey = String(url.created).slice(0, 4)
-    if (!createdIdMap[timeKey]) {
-        createdIdMap[timeKey] = {
-            all: {},
-            sources: {}
+    Object.keys(urls).forEach((key) => {
+        const url = urls[key]
+        if (!url) {
+            return remove(key)
         }
-    }
-    if (!createdLowerLimit[url.sourceId] || Number(timeKey) < createdLowerLimit[url.sourceId]) {
-        createdLowerLimit[url.sourceId] = Number(timeKey)
-    }
-    if (!createdLowerLimit.all || Number(timeKey) < createdLowerLimit.all) {
-        createdLowerLimit.all = Number(timeKey)
-    }
-    if (!createdIdMap[timeKey].sources[url.sourceId]) {
-        createdIdMap[timeKey].sources[url.sourceId] = {}
-    }
-    createdIdMap[timeKey].sources[url.sourceId][url.id] = true
-    createdIdMap[timeKey].all[url.id] = true
+        const address = getCurrentAddress(key, url)
+        const newKey = address === url ? key : getUrlKey(address, url.sourceId)
+        if (newKey !== key) {
+            remove(key)
+            urls[newKey] = urls[newKey] || url
+        }
+        if (url.url !== address.url || url.host !== address.host || url.chapter !== address.chapter || url.id !== newKey) {
+            Object.assign(url, { url: address.url, host: address.host, chapter: address.chapter, id: newKey })
+            modified = true
+        }
+    })
 
-    if (!sourceIdMap[url.sourceId]) {
-        sourceIdMap[url.sourceId] = []
-    }
-    if (sourceIdMap[url.sourceId].includes(url.id)) {
-        return
-    }
-    const firstOlderItemIndex = sourceIdMap[url.sourceId]
-        .findIndex((key) => url.created === urls[key].created
-            ? String(url.chapter).localeCompare(urls[key].chapter) > 0
-            : url.created > urls[key].created
-        )
-    if (firstOlderItemIndex === -1) {
-        sourceIdMap[url.sourceId].push(url.id)
-    }
-    else {
-        sourceIdMap[url.sourceId].splice(firstOlderItemIndex, 0, url.id)
-    }
+    const addresses = new Set<string>()
+    Object.keys(urls).forEach((key) => {
+        const url = urls[key]
+        if (!isValidUrl(key, url) || addresses.has(url.url)) {
+            return remove(key)
+        }
+        addresses.add(url.url)
+    })
+    return modified
 }
 
-export function updateUrl (source: Source, newUrl: Partial<Url>) {
-    const key = getUrlKey(newUrl, source.id)
-    const stored = urls[key]
-    stored.url = newUrl.url
-    stored.chapter = newUrl.chapter
-    stored.host = newUrl.host
-    if (newUrl.lockedUntil !== undefined) {
-        stored.lockedUntil = newUrl.lockedUntil
+function createSourceIdMap () {
+    const map = new Map<string, string[]>()
+    // the parsed file contains a copy of these texts for each chapter
+    const texts = new Map<string, string>()
+    const share = (text: string) => texts.get(text) ?? (texts.set(text, text), text)
+
+    Object.keys(urls).forEach((key) => {
+        const url = urls[key]
+        url.id = key
+        url.title = share(url.title)
+        url.host = share(url.host)
+        url.sourceId = share(url.sourceId)
+        const keys = map.get(url.sourceId)
+        keys ? keys.push(key) : map.set(url.sourceId, [key])
+    })
+    map.forEach((keys) => keys.sort((key1, key2) => compareUrls(urls[key1], urls[key2])))
+    return map
+}
+
+// newest first, chapters found at the same time are sorted by their number
+function compareUrls (url1: Url, url2: Url) {
+    return url2.created - url1.created ||
+        parseFloat(url2.chapter) - parseFloat(url1.chapter) ||
+        String(url2.chapter).localeCompare(String(url1.chapter), undefined, { numeric: true })
+}
+
+function addToSourceIdMap (url: Url) {
+    const keys = sourceIdMap.get(url.sourceId) || []
+    const index = keys.findIndex((key) => compareUrls(url, urls[key]) < 0)
+    keys.splice(index === -1 ? keys.length : index, 0, url.id)
+    sourceIdMap.set(url.sourceId, keys)
+}
+
+export function updateUrl (source: Source, newUrl: Partial<Url>): Url | undefined {
+    const stored = urls[getUrlKey(newUrl, source.id)]
+    // the source might have been deleted while it was scraped
+    if (!stored) return
+
+    const { url, chapter, host, lockedUntil = stored.lockedUntil } = newUrl
+    if (stored.url !== url || stored.chapter !== chapter || stored.host !== host || stored.lockedUntil !== lockedUntil) {
+        Object.assign(stored, { url, chapter, host }, lockedUntil !== undefined && { lockedUntil })
+        writeUrls(urls)
     }
-    writeUrls(urls)
-    return urls[key]
+    return stored
 }
 
 export function addUrl (source: Source, isNew = false) {
     return (newEntry: Url) => {
+        const id = getUrlKey(newEntry, source.id)
+        if (urls[id]) {
+            // found by two runs at the same time, the date must not change anymore
+            return updateUrl(source, { ...newEntry, chapter: String(newEntry.chapter) })
+        }
         const entry: Url = {
             url: newEntry.url,
-            id: getUrlKey(newEntry, source.id),
+            id,
             created: !isNew ? Date.now() : newEntry.created,
             chapter: String(newEntry.chapter),
             host: newEntry.host,
@@ -194,8 +144,8 @@ export function addUrl (source: Source, isNew = false) {
         if (newEntry.lockedUntil) {
             entry.lockedUntil = newEntry.lockedUntil
         }
-        urls[entry.id] = entry
-        addUrlToMaps(urls, entry)
+        urls[id] = entry
+        addToSourceIdMap(entry)
         writeUrls(urls)
         return entry
     }
@@ -205,56 +155,7 @@ export function getUrls () {
     return urls
 }
 
-export const getUrlKeysAfter = (date: number, sourceList?: string[]) => {
-    const baseKey = Number(String(date).slice(0, 4))
-    const today = Number(String(Date.now()).slice(0, 4)) + 1
-    const diff = today - baseKey
-    const lowestCreated = (sourceList || []).reduce(
-        (lowest, sourceId) => (createdLowerLimit[sourceId] < lowest ? createdLowerLimit[sourceId] : lowest),
-        9999
-    )
-    let urls = {}
-    const addByKey = (key) => {
-        let newUrls = {}
-        if (!sourceList?.length) {
-            newUrls = {
-                ...newUrls,
-                ...(createdIdMap[key]?.all || {})
-            }
-        }
-        else {
-            sourceList.forEach((sourceId) => {
-                newUrls = {
-                    ...newUrls,
-                    ...(createdIdMap[key]?.sources?.[sourceId] || {})
-                }
-            })
-        }
-        urls = {...urls, ...newUrls}
-        return newUrls
-    }
-    for (let x = 0; x <= diff; x++) {
-        addByKey(today - x)
-    }
-    let previousCount = 0
-    const getPrevious = () => {
-        previousCount += 1
-        const timeKey = baseKey - previousCount
-        const additionalUrls = addByKey(timeKey)
-        return {
-            urls: Object.keys(urls),
-            additionalUrls: Object.keys(additionalUrls),
-            isLast: timeKey <= lowestCreated
-        }
-    }
-
-    return {
-        urls: Object.keys(urls),
-        getPrevious
-    }
-}
-
-export const getSortedUrlKeysForSource = (sourceId) => sourceIdMap[sourceId] || []
+export const getSortedUrlKeysForSource = (sourceId: string): string[] => sourceIdMap.get(sourceId) || []
 
 export const hasChapters = (sourceId: string): boolean => getSortedUrlKeysForSource(sourceId).length > 0
 
@@ -267,17 +168,37 @@ export function getUrlsOfSources (sourceIds: string[]): Record<string, Url> {
     return result
 }
 
-export function deleteUrlBySource (sourceId) {
-    Object.keys(urls).forEach((key) => {
-        const url = urls[key]
-        if (key.includes(getUrlKey({ host: '', chapter: '' }, sourceId))) {
-            const timeKey = String(url.created).slice(0, 4)
-            delete createdIdMap[timeKey]?.sources?.[sourceId]
-            delete createdIdMap[timeKey]?.all?.[url.id]
-            delete urls[key]
-        }
-    })
-    delete sourceIdMap[sourceId]
+/*
+ * All chapters since `date` and up to `limit` older ones, newest first. Without `sourceIds` the chapters of all sources
+ * are used.
+ */
+export function getUrlsSince (date: number, limit: number, sourceIds: string[] = Array.from(sourceIdMap.keys())): Url[] {
+    const lists = sourceIds.map((sourceId) => ({ keys: getSortedUrlKeysForSource(sourceId), index: 0 }))
+    // moves through the lists of all sources, each call continues where the previous one stopped
+    const takeUntil = (minCreated: number) => {
+        const result: Url[] = []
+        lists.forEach((list) => {
+            while (list.index < list.keys.length && !(urls[list.keys[list.index]].created < minCreated)) {
+                result.push(urls[list.keys[list.index++]])
+            }
+        })
+        return result.sort(compareUrls)
+    }
 
+    const newer = takeUntil(date)
+    let older: Url[] = []
+    // most sources have far more old chapters than necessary, so only look at the next older period
+    for (let period = PERIOD; older.length < limit && lists.some(({ keys, index }) => index < keys.length); period *= 2) {
+        older = older.concat(takeUntil(date - period > 0 ? date - period : -Infinity))
+    }
+    return newer.concat(older.slice(0, limit))
+}
+
+export function deleteUrlBySource (sourceId: string) {
+    const keys = getSortedUrlKeysForSource(sourceId)
+    if (!keys.length) return
+
+    keys.forEach((key) => delete urls[key])
+    sourceIdMap.delete(sourceId)
     writeUrls(urls)
 }

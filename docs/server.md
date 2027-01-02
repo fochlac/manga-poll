@@ -2,7 +2,7 @@
 
 How the server in `server/src` works today. What the product must do is in [requirements.md](requirements.md). The extension and the web app are described in [clients.md](clients.md).
 
-Paths without a folder are relative to `server/src`. Line numbers are from commit `5932abe`.
+Paths without a folder are relative to `server/src`. Line numbers are from commit `5932abe`, they are only used for the scraper and the parsers.
 
 ## Contents
 
@@ -36,8 +36,14 @@ Every 10 minutes the process forks a worker. The worker gets all sources and all
 | `url-controller.ts`, `url-storage.ts` | Chapters ("urls") |
 | `link-controller.ts`, `link-storage.ts` | Accounts ("links") |
 | `duplicates.ts` | Merges sources that are the same series |
+| `utils/db.ts` | Reads and writes the database files |
+| `utils/network.ts` | Blocks requests to internal addresses |
+| `utils/images.ts` | Stores and serves covers |
+| `utils/rate-limiter.ts`, `utils/keys.ts` | Rate limiter, formats of chapter ids and account keys |
 | `subscriptions-controller.ts` | Firebase topics, sending is disabled |
-| `stats.ts` | Warnings, failure rates, user counts, host list |
+| `stats.ts` | Statistics, failure rates, host list |
+| `warnings.ts` | Stores and cleans warnings, blacklist |
+| `user-history.ts` | User counts |
 | `scheduler.ts` | Starts the worker, stores its results |
 | `schedule-worker/fetch-chapters.ts` | Code of the worker |
 | `parser.ts` | Parser registry and helpers: Cloudflare, browser, comparing chapters |
@@ -62,7 +68,7 @@ The server needs:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `PORT` | `43214` | Port, listens on `0.0.0.0` |
+| `PORT` | `43214` | Port, listens on `0.0.0.0`. The default is also used if it's empty, `0` or not a number |
 | `DB_PATH` | `server/db` | Folder of the JSON files. It must exist |
 | `THREADS` | `100` | Parallel jobs in the worker |
 | `ENVM` | | `DEV` scrapes the series of inactive accounts too |
@@ -75,39 +81,43 @@ The worker is always loaded from `server/dist/schedule-worker/fetch-chapters.js`
 
 ## Startup
 
-1. Importing the modules reads all JSON files and runs the [migrations](#migrations-at-startup). `stats.ts` also cleans old warnings. Firebase is initialized.
+1. Importing the modules reads all JSON files and runs the [migrations](#migrations-at-startup). `warnings.ts` also cleans old warnings. Firebase is initialized.
 2. All parsers register themselves. This happens in the main process and in every worker. A new parser must be imported in `index.ts` **and** in `schedule-worker/fetch-chapters.ts`.
 3. Middleware and routes are added.
 4. `findAndCleanDuplicates()` runs once.
 5. The server listens. Then `init()` starts the first scraping run and the 10 minute timer. Duplicates are cleaned every 24 hours.
 
-The storage modules import each other in a circle: `link-storage` → `duplicates` → `source-storage` → `link-storage`. This works because they only use each other inside functions. One migration needs `setTimeout` for this reason (`source-storage.ts:45`).
+The storage modules import each other in a circle: `link-storage` → `duplicates` → `source-storage` → `link-storage`. This works because they only use each other inside functions. One migration in `source-storage.ts` needs `setTimeout` for this reason.
 
 ### Shutdown
 
-`SIGINT` and `SIGTERM` write all pending changes synchronously, then exit. Running requests and the worker are cut off. A worker exits when it loses the connection to its parent. After a crash, changes of the last 500 ms are lost.
+`SIGINT` and `SIGTERM` write all pending changes synchronously, then exit. This also works while a file is being written: that write is cancelled and the current data is written instead. Small files are written first, `urls.json` last. Running requests and the worker are cut off. A worker exits when it loses the connection to its parent.
+
+After an exception that stops the process, pending changes are written too. After a hard crash (`SIGKILL`, power failure), the last 500 ms are lost, and the last 20 seconds of chapters, updates of sources, warnings and the user history. The scraper finds those chapters again.
+
+The process manager must wait long enough before it kills the process. Writing 160,000 chapters takes 0.3 to 0.6 s on a desktop PC.
 
 ### Timers
 
 | Timer | Interval | Where |
 | --- | --- | --- |
 | Scraping run | 10 min, first one at startup | `scheduler.ts:167` |
-| Clean duplicates | 24 h, and at startup | `index.ts:68` |
-| Clean warnings | 1 min | `stats.ts:287` |
-| New hour in the user history | 1 h | `stats.ts:82` |
-| Reset of the rate limiter | 30 s | `utils/rate-limiter.ts:3` |
-| Writing a changed file | 500 ms after the first change | `utils/db.ts:44` |
-| Update of the host list | 500 ms after the last call | `stats.ts:457` |
+| Clean duplicates | 24 h, and at startup | `index.ts` |
+| Clean warnings | 1 h, and at startup | `warnings.ts` |
+| New hour in the user history | 1 h | `user-history.ts` |
+| Reset of the rate limiter | 30 s | `utils/rate-limiter.ts` |
+| Writing a changed file | 500 ms or 20 s after the first change, see [Database files](#database-files) | `utils/db.ts` |
+| Update of the host list | 500 ms after the last call | `stats.ts` |
 
 ## Requests: middleware and static files
 
 The order is important:
 
 1. `cors()`: every origin is allowed. Preflight requests are answered here.
-2. `compression()`
+2. `compression({ level: 4 })`. This is faster than the default, the answers are only slightly larger.
 3. `express.json({ limit: '2mb' })`. Broken JSON gives `400`, larger bodies `413`, both as an HTML page.
-4. Static files from `dist/web`.
-5. `/images`: static files from `server/images`.
+4. Static files from `dist/web`, see [caching](#caching).
+5. `/images`: static files from `server/images`, see [covers](#delivery-of-covers).
 6. Rate limiter. Static files and covers are not counted.
 7. User counter: remembers the header `msuid` ([ip-history.json](#ip-historyjson)).
 8. API routes: stats, sources, urls, subscriptions, links.
@@ -118,13 +128,37 @@ Other unknown requests get the HTML `404` page of Express. Clients use this: a `
 
 Handlers are not protected against rejected promises. Express 4 ignores them, and Node then stops the process.
 
+### Caching
+
+| Files | `Cache-Control` |
+| --- | --- |
+| Names with a hash, for example `app.0123abcd.js` | `public, max-age=31536000, immutable` |
+| All other files, and `index.html` for unknown addresses | `no-cache`: the browser asks with the `ETag` and gets `304` |
+| Covers | `public, max-age=2592000` |
+
+The build doesn't create names with a hash yet.
+
+### Delivery of covers
+
+Covers come from unknown pages, so the browser must not run anything in them. They are sent with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`. Older files with another extension than that of an image get the type of their content, or `application/octet-stream`.
+
 ### Rate limiter
 
-`createRateLimiter(50, 30)` counts requests per IP. All counters are reset every 30 seconds. From the 50th request on, each request waits 5 seconds and is then handled normally. The branch for `429` can't be reached, because the first condition already covers it.
+`createRateLimiter({ slowDown: 50, block: 300, seconds: 30 })` counts requests per IP. All counters are reset every 30 seconds.
+
+- From the 50th request on, each request waits 5 seconds and is then handled normally.
+- From the 300th request on, the answer is `429 { valid: false, message: 'Too many requests.' }` at once. Clients wait for most of their answers, so popup, service worker and web app together don't get there.
 
 The IP comes from the header `proxy_ip`, otherwise from the connection. The reverse proxy must set this header. Someone who reaches the port directly can choose any value.
 
-The limiter logs every request with its full path. Paths of `/api/links/` contain the account key.
+The limiter logs every request with its path. Account keys are replaced by `<account (id)>`, because the password is part of the key.
+
+### Requests to unknown addresses
+
+Anyone can create a source with any address, and its page contains the address of the cover. `utils/network.ts` prevents requests to internal services:
+
+- `isPublicUrl` only allows `http` and `https`, without user name, and no local names or internal IP addresses. New and edited sources are checked with it.
+- `publicAgent` is an agent for `node-fetch`. It checks every redirect and the address the host name really resolves to. It is used for covers.
 
 ## HTTP endpoints
 
@@ -137,7 +171,7 @@ All answers are JSON in the form `{ valid, payload }` unless noted. "Admin" mean
 | [`POST /api/sources/bulkMatch`](#post-apisourcesbulkmatch) | | Released extensions before 2.2.0 |
 | [`PUT /api/sources/:id`](#put-apisourcesid) | Admin | Stats page |
 | [`DELETE /api/sources/:id`](#delete-apisourcesid) | Admin | Stats page |
-| `GET /api/sources` | | Nobody in this repository. Returns all sources |
+| `GET /api/sources` | | Nobody in this repository. `payload` is a list of all sources |
 | [`GET /api/sources/hosts`](#host-list) | | Clients, list of supported pages |
 | [`POST /api/urls/fetch`](#post-apiurlsfetch) | | Clients, every refresh |
 | `POST /api/subscriptions` | | Web app, notifications |
@@ -159,7 +193,7 @@ Input: `{ title, url, mangaId, type }`.
 | Status | When |
 | --- | --- |
 | `200` | `payload` is the new or the existing source |
-| `500` | A field is missing, the type has no parser, or the first fetch failed |
+| `500` | A field is missing, title or `mangaId` are longer than 1000 characters, the address isn't [allowed](#requests-to-unknown-addresses), the type has no parser, or the first fetch failed |
 
 An existing source is found by exact `url` and `mangaId`. Asura values are normalized first. An existing source is returned at once.
 
@@ -173,7 +207,7 @@ Input: `{ sources: Source[] }`. Answer: `{ sources, hasChanges }`. Each source i
 
 ### `PUT /api/sources/:id`
 
-Input: `{ title, url }`. Type and `mangaId` stay the same. The source is updated, its chapters are fetched, accounts following it are marked as changed. `400` if the id is unknown, `500` if a field is missing or fetching fails. Errors have the text in `payload`.
+Input: `{ title, url }`. Type and `mangaId` stay the same. The source is updated, its chapters are fetched, accounts following it are marked as changed. `400` if the id is unknown, `500` if a field is missing or fetching fails. In the second case the new title and address are kept, nothing is rolled back, and the accounts aren't marked as changed. Errors have the text in `payload`.
 
 If the host changes, all chapters are added again with new ids. The old ones stay.
 
@@ -186,22 +220,22 @@ Removes the source, its chapters and its id from all accounts. `200 { valid, pay
 | Input | Meaning |
 | --- | --- |
 | `sources` | Source ids. Old ids of duplicates work. An empty list or only unknown ids give an empty answer |
-| `date` | Timestamp, clients send `hide` |
-| `limit` | Number of chapters older than `date`, default 25. Only used with `date` |
+| `date` | Timestamp, clients send `hide`. `0` counts as missing |
+| `limit` | Number of chapters older than `date`, default 25. `0` also gives 25. Only used with `date` |
 | `requiredPerSource` | Adds the newest n chapters of each source. Needs `sources` |
 
 The status is always `200`, `payload` is a list of chapters.
 
-- With `date`: all chapters newer than `date`, and about `limit` older ones, newest first. There is no upper limit for the newer ones. See [S9](#bugs) for the exact number.
-- With `requiredPerSource`: these chapters are appended, **also if they are already in the list**. Clients remove the repeated ones.
+- With `date`: all chapters since `date`, and up to `limit` older ones, newest first. There is no upper limit for the newer ones.
+- With `requiredPerSource`: the newest chapters of each source that aren't in the list yet are appended.
 - With neither: an empty list.
 - Without `sources` but with `date`: chapters of all sources. No client does this.
 
-Chapters are found through an index by time. The key is the first 4 digits of `created`, which is a period of about 11.6 days.
+Chapters are found through the sorted list of each source.
 
 ### Accounts
 
-The key has 15 digits. `id` is the 10 digit id, `pw` the 5 digit password, mixed like this (`link-controller.ts:16`): `pw[0..1] id[0..4] pw[2] id[5..9] pw[3..4]`.
+The key has 15 digits. `id` is the 10 digit id, `pw` the 5 digit password, mixed like this (`utils/keys.ts`): `pw[0..1] id[0..4] pw[2] id[5..9] pw[3..4]`.
 
 Answers with an account contain `{ key, sources, hiddenChapters, hide, lastModified }`. `sources` are complete sources. Old ids are replaced and unknown ones left out.
 
@@ -222,6 +256,7 @@ Answers with an account contain `{ key, sources, hiddenChapters, hide, lastModif
 | Unknown id with `sync` | `404 { reason: 'unknown' }` at once |
 | Unknown id with `PUT` | The account is created with this key |
 | Account was deleted | `404 { reason: 'deleted' }`. Needs the right password |
+| Wrong types in `POST` and `PUT`, more than 10,000 sources | `400 { valid: false }` at once, nothing is changed |
 | Invalid operations | `400 { reason: 'invalid' }` at once, nothing is applied |
 
 **Lock.** After 3 wrong passwords for an id, all requests for it fail, also with the right key. The lock ends 10 seconds after the last request, because each request during the lock extends it. A correct request doesn't reset the counter. The counters are only in memory.
@@ -233,11 +268,13 @@ Answers with an account contain `{ key, sources, hiddenChapters, hide, lastModif
 - `lastModified` changes with every non-empty list, also if nothing else changed.
 - `payload` is `null` if the `lastModified` of the client was current before the operations were applied.
 
-**`PUT`** ignores an empty `sources` if the account has some, and a `hide` of 0. The types aren't checked, see [S2](#bugs).
+**`PUT`** ignores an empty `sources` if the account has some, and a `hide` of 0.
+
+**Types** are checked by `parseLinkData`. Missing and empty fields are allowed. Ids in `sources` that aren't text are left out. Wrong data stored by older versions is repaired at startup.
 
 ### Subscriptions
 
-Input: `{ topics: string | string[], key }`. `key` is a Firebase token, topics are source ids. `POST` subscribes to new topics and unsubscribes from the others. `DELETE` unsubscribes. `200` or `400`, without `payload`.
+Input: `{ topics: string | string[], key }`. `key` is a Firebase token, topics are source ids. `POST` subscribes to new topics and unsubscribes from the others. `DELETE` unsubscribes. `200` or `400`, without `payload`. It's also `400` if Google can't be reached within 10 seconds.
 
 Without `MANGA_GAPI_SERVER_KEY` the old topics are unknown, so `POST` never unsubscribes. Nothing is ever sent, because `sendTopicMessage` is commented out.
 
@@ -254,19 +291,25 @@ Without `MANGA_GAPI_SERVER_KEY` the old topics are unknown, so `POST` never unsu
 
 Every file is a JSON object in `DB_PATH`. It is read once at startup and then only written.
 
-**Writing** (`utils/db.ts`): a change schedules a write in 500 ms. Further changes until then are part of the same write. The steps are: write `<file>.tmp`, copy the current file to `<file>.backup`, rename `.tmp`. So the backup is always one write old, not a daily backup. Writing is synchronous and contains the whole file. Errors are logged, the data stays in memory.
+**Writing** (`utils/db.ts`): `createWrite(path, delay)` returns a function that schedules a write. Further changes until then are part of the same write. Files are compact JSON without line breaks, and nothing is written if nothing has changed.
 
-**Reading**: if the file is missing or broken, `.backup` is used. If that fails too, the server starts with an empty object, and a broken backup is kept as `.backup_<timestamp>`. `duplicates.json` doesn't use the backup, see [S14](#bugs).
+1. The data is converted and written to `<file>.tmp` in parts of 256 KB. Other requests are handled in between. An entry that changes during this time is stored with its old or its new value, and the change itself schedules the next write.
+2. The current file becomes `<file>.backup` through a hard link, or a copy if the file system has none.
+3. `.tmp` is renamed.
 
-| File | Key | Written when |
-| --- | --- | --- |
-| `sources.json` | Source id | A source is added, changed or removed |
-| `urls.json` | Chapter id | Chapters are found, changed or removed |
-| `links.json` | Account id | Every change of an account. Only for `lastSeen`: at most once per hour |
-| `duplicates.json` | Old source id | Duplicates were found |
-| `warnings.json` | Host | A parser reports a problem, old entries are removed |
-| `warnings-blacklist.json` | Message | The admin hides a message |
-| `ip-history.json` | `daily`, `allTime` | A new user is seen, and every hour |
+Steps 2 and 3 are synchronous, so both files are complete at any time. The backup is always one write old, not a daily backup. If writing fails, it's tried again after 20 seconds.
+
+**Reading**: if the file is missing or broken, `.backup` is used. A broken file never replaces a good backup. If the backup fails too, the server starts with an empty object, and the broken backup is kept as `.backup_<timestamp>`.
+
+| File | Key | Written when | Delay |
+| --- | --- | --- | --- |
+| `sources.json` | Source id | A source is added, changed or removed | 500 ms, changes of a source 20 s |
+| `urls.json` | Chapter id | Chapters are found, changed or removed | 20 s |
+| `links.json` | Account id | Every change of an account. Only for `lastSeen`: at most once per hour | 500 ms |
+| `duplicates.json` | Old source id | Duplicates were found | 500 ms |
+| `warnings.json` | Host | A parser reports a problem, old entries are removed | 20 s |
+| `warnings-blacklist.json` | Message | The admin hides a message | 500 ms |
+| `ip-history.json` | `daily`, `allTime` | A new user is seen, and every hour | 20 s |
 
 ### sources.json
 
@@ -287,14 +330,14 @@ A source is created by `POST /api/sources`. It is removed by an admin, as a dupl
 | --- | --- |
 | `id` | `<host>--<source id>--<chapter>`, spaces and brackets are removed from the chapter. Example: `fanfox.net--abc123XYZ0--12Vol.3` |
 | `url` | Address of the chapter |
-| `chapter` | Text that matches `/^[\d.-]+(\s\(Vol.\s\d+\))?$/` |
+| `chapter` | Text that matches `/^[\d.-]+(\s\(Vol.\s\d+\))?$/`. At startup the first character must be a digit |
 | `host` | Last two parts of the host name |
 | `title` | Title of the **source** when the chapter was found. Later changes are not copied |
 | `sourceId` | Source |
 | `created` | When the chapter was found, or the date on the page, see [below](#storing-the-results) |
 | `lockedUntil` | Only Asura: end of the early access. `0` if the lock ended early |
 
-Three indexes are kept in memory: `sourceIdMap` (chapters of a source, newest first), `createdIdMap` (by time and source) and `createdLowerLimit` (oldest period of a source). Chapters with the same `created` are ordered by comparing the chapter as text.
+One index is kept in memory: `sourceIdMap`, the chapter ids of each source, newest first. Chapters with the same `created` are ordered by their number.
 
 Chapters are only removed together with their source, or by the migrations. Nothing removes old chapters.
 
@@ -319,17 +362,19 @@ Chapters are only removed together with their source, or by the migrations. Noth
 `{ [host]: { warnings, chapterWarnings } }`
 
 - `warnings`: `{ [hour]: { count, warnings: message[] } }`, problems of a host.
-- `chapterWarnings`: the same per chapter id, for keys that contain `--`.
+- `chapterWarnings`: the same for each source. The key is `<host>--<source id>--`. Warnings with a chapter id are added to its source.
 
-The hour is a UTC text like `2027-01-02T14:00`. Every minute, hours before yesterday are merged into one entry per day, and entries older than 8 days are removed. Hosts without sources are removed completely.
+`count` is the exact number. Only examples of the messages are stored: per day up to 3 different ones for each source and 20 for each host. Dates after `created` in a message are replaced, so the same problem is only stored once.
+
+The hour is a UTC text like `2027-01-02T14:00`. Every hour and at startup, hours before yesterday are merged into one entry per day, and entries older than 8 days are removed. Hosts without sources are removed completely. Files of older versions with every message of each chapter are reduced in the same way.
 
 ### warnings-blacklist.json
 
-`{ [message]: true }`. These messages are no longer stored. The text must match exactly.
+`{ [message]: true }`. These messages are no longer stored. The text must match exactly, either the original or the stored one.
 
 ### ip-history.json
 
-Despite its name it contains no IP addresses. `daily` is a list of up to 24 objects, one per hour. `allTime` contains everyone. The keys are the values of the header `msuid`: `anon_…`, or **the complete account key** of connected clients.
+Despite its name it contains no IP addresses. `daily` is a list of up to 24 objects, one per hour. `allTime` contains everyone. The keys are the values of the header `msuid`: `anon_…`, or `link_<account id>` for connected clients. Older versions stored the complete account key, this is changed at startup. Values longer than 64 characters are ignored.
 
 ## Scraping
 
@@ -486,9 +531,9 @@ Never remove a parser while sources of its type exist, see [S3](#bugs).
 - Only `mangastream`: same title on the same host.
 - Only `mangastream`: same `url`, and the `mangaId` isn't the last part of the address (old format). If there is no newer source, the old one gets the new `mangaId`.
 
-For each duplicate, the id is added to `duplicates.json`, the accounts following it are marked as changed, and the source and its chapters are deleted. Chapters are not moved to the source that is kept. Read marks for the deleted chapters no longer match anything.
+For each duplicate, the id is added to `duplicates.json`, the accounts following it (also with an older id) are marked as changed, and the source and its chapters are deleted. Chapters are not moved to the source that is kept. Read marks for the deleted chapters no longer match anything.
 
-Accounts keep the old id in their list until their next operation. Every code that reads `link.sources` has to use `checkForDuplicate`.
+Accounts keep the old id in their list until their next operation. Every code that reads `link.sources` has to use `checkForDuplicate`. If `duplicates.json` is broken, the backup is used like for all other files.
 
 ## Migrations at startup
 
@@ -496,15 +541,19 @@ These run on every start, before the server listens.
 
 | Data | What | Where |
 | --- | --- | --- |
-| Sources | Sources with `reaperscans.com` in the address are deleted, one second later also in the accounts. Their chapters stay | `source-storage.ts:29` |
-| Sources | Asura: address and `mangaId` are normalized | `source-storage.ts:34` |
-| Chapters | Asura: address, host, number and id are normalized. If the new id exists, that chapter is kept | `url-storage.ts:26` |
-| Chapters | `realmscans.xyz` becomes `realmscans.to` | `url-storage.ts:70` |
-| Chapters | If several have the same address, only the first is kept, also across sources | `url-storage.ts:88` |
-| Chapters | Ids ending with `.`, `-` or `_`, and invalid chapter numbers are deleted | `url-storage.ts:94` |
-| Duplicates | Old entries contain the complete source instead of its id | `duplicates.ts:14` |
+| Sources | Sources with `reaperscans.com` in the address are deleted, one second later also in the accounts. Their chapters stay | `source-storage.ts` |
+| Sources | Asura: address and `mangaId` are normalized | `source-storage.ts` |
+| Chapters | Asura: address, host, number and id are normalized. If the new id exists, that chapter is kept | `url-storage.ts` |
+| Chapters | `realmscans.xyz` becomes `realmscans.to`, also in the id | `url-storage.ts` |
+| Chapters | If several have the same address, only the first is kept, also across sources | `url-storage.ts` |
+| Chapters | Ids ending with `.`, `-` or `_`, and invalid chapter numbers are deleted | `url-storage.ts` |
+| Duplicates | Old entries contain the complete source instead of its id | `duplicates.ts` |
+| Chapters | A key that differs from the `id` in the entry is used as `id` | `url-storage.ts` |
+| Accounts | Data with wrong types is repaired | `link-storage.ts` |
+| Warnings | Reduced to examples, see [warnings.json](#warningsjson) | `warnings.ts` |
+| User history | Account keys are replaced by ids | `user-history.ts` |
 
-Asura migrations don't change the chapter ids in `hiddenChapters` of the accounts.
+All changes are written back once. The migrations of chapters don't change the chapter ids in `hiddenChapters` of the accounts.
 
 ## Endpoints for released extension versions
 
@@ -521,13 +570,15 @@ New clients use some of them too: `GET` to connect, `PUT` to restore an account 
 
 ## Statistics and the stats page
 
-`getStats` groups all sources by host and adds warnings and failure rates. The result is cached. The cache is only cleared when a source changes or new chapters are found, not by new warnings.
+`getStats` groups all sources by host and adds warnings and failure rates. The result is cached for a minute. The cache is also cleared when a source changes, new chapters are found or a warning is stored.
 
-`failureRate` is the number of warnings divided by the sources and the expected fetches for the hour, the day and the week.
+`failureRate` is the number of warnings divided by the sources and the expected fetches, one every 10 minutes. `hour` and `day` start with the current hour and day in UTC, `week` 7 days before the current day.
 
 ### Host list
 
-`GET /api/sources/hosts` returns `{ stable, unstable }`, each a list of `{ name, url, failureRate }`. A host is unstable if it has 10 chapters or less, or a weekly failure rate of at least 10 %. The list is updated after startup, after warnings, and when a source is created or deleted.
+`GET /api/sources/hosts` returns `{ stable, unstable }`, each a list of `{ name, url, failureRate }`. A host is unstable if it has 10 chapters or less, or a weekly failure rate of at least 20 %. The list is updated after startup, after warnings, when new chapters are found, and when a source is created, changed or deleted.
+
+The limit used to be 10 %, but the calculated rates were half as high as the real ones. So the limit is reached with the same number of warnings as before.
 
 ### Stats page
 
@@ -537,9 +588,11 @@ New clients use some of them too: `GET` to connect, `PUT` to restore an account 
 | --- | --- |
 | Edit title and address of a source | `PUT /api/sources/:id` |
 | Delete a source | `DELETE /api/sources/:id` |
-| Hide a warning | `POST /api/stats/warnings/blacklist`. Can't be reached, see [S22](#bugs) |
+| Hide a warning | `POST /api/stats/warnings/blacklist`, in the dialog behind the warning icon |
 
 The page asks for the password before the first change. It keeps it in memory until a request fails.
+
+Titles, addresses and warnings come from strangers. HTML is only created with the template `html` in `src/web/stats/utils.js`, which escapes all values, and links are only created for `http` and `https`.
 
 ## Invariants
 
@@ -554,13 +607,16 @@ A refactoring must not break these:
 7. An empty list in `PUT` never clears an account.
 8. A `404` with JSON and a `reason` is an answer. A `404` without JSON means the endpoint doesn't exist.
 9. A deleted account stays known as deleted. Otherwise clients would restore it.
-10. Confirmed changes are written within 500 ms and on `SIGTERM`.
+10. Confirmed changes of accounts are written within 500 ms. All changes are written on `SIGTERM`.
 11. Files are replaced in one step, and a broken file falls back to the backup.
 12. An unknown or empty `sources` filter never returns the chapters of other series.
 13. Parser errors become warnings. They must not stop the run or the server.
 14. Asura is normalized the same way in `utils/parse.ts` and in `src/common/utils.js`.
 15. Locked chapters are stored like others. `lockedUntil: undefined` never overwrites a known lock.
 16. Only the main process writes the database files.
+17. The database files stay readable for the previous version of the server.
+18. The password of an account is never logged or stored outside of `links.json`.
+19. The server never requests an address from a client or a site without checking it.
 
 ## Notes for tests
 
@@ -569,7 +625,7 @@ A refactoring must not break these:
 - Importing `index.ts` starts a scraping run. With an empty `links.json` nothing is requested from a site.
 - On Node 24 the worker doesn't run ([S1](#bugs)). Tests have to replace `esm`, for example with a preloaded script, or replace the worker.
 - The worker is loaded from `server/dist`, also if the main process runs from elsewhere. Tests need a fresh build.
-- `madara`, `genkan`, `mangastream`, `flame` and `mangagalaxy` work with a fake site on `http://localhost:<port>`. The host in the ids is then `localhost:<port>`. Don't use `127.0.0.1`, it becomes `0.1:<port>`.
+- `madara`, `genkan`, `mangastream`, `flame` and `mangagalaxy` work with a fake site on `http://localhost:<port>`. The source must be written to `sources.json`, because the API rejects local addresses. The host in the ids is then `localhost:<port>`. Don't use `127.0.0.1`, it becomes `0.1:<port>`.
 - `asura`, `mangadex`, `fanfox`, `webtoon` and `reaper` contain fixed addresses or need `https`. Their requests must be intercepted.
 - Each fetch takes at least 2.5 seconds, for Madara 5 more per new chapter if there are fewer than 5. Use 5 or more chapters for fast tests.
 - All modules have state from the import on. Use a new process or `jest.isolateModules` for a clean start.
@@ -580,32 +636,21 @@ A refactoring must not break these:
 
 ### Bugs
 
+Missing numbers were fixed.
+
 | # | Where | Problem | State |
 | --- | --- | --- | --- |
 | S1 | `scheduler.ts:20` | The option `esm: true` loads the package `esm`, which fails on Node 24. The worker dies at once and nothing is scraped. `POST /api/sources` doesn't answer, and the source stays without chapters for 59.5 minutes. CircleCI uses Node 24. Which version the live server uses wasn't checked | Run |
-| S2 | `link-storage.ts:54,85`, `link-controller.ts:94` | `POST` and `PUT /api/links` don't check types. A text as `sources` is stored, and then `getLinkSources` throws in every run. **One anonymous request stops scraping for everyone**, also after a restart | Run |
 | S3 | `parser.ts:52`, `fetch-chapters.ts:66` | One followed source with a type that has no parser kills the worker. Chapters of all other series are lost too. `leviathan` was removed in 2024, so old data may contain such sources | Run; old data suspected |
 | S4 | `scheduler.ts:30-43` | The server doesn't notice when a worker dies. The run hangs for 59.5 minutes. After 15 minutes the next run starts anyway | Run |
 | S5 | `scheduler.ts:85,98` | `updateSource` rejects if the source was deleted during the run. Nobody handles this, **the server stops** | Run |
-| S6 | `subscriptions-controller.ts:58,86` | If Google can't be reached or doesn't answer with JSON, **the server stops**. Only with `MANGA_GAPI_SERVER_KEY` | Run |
-| S7 | `source-controller.ts:53`, `utils/images.ts:17` | Anyone can create a source with an address of their own. The server then requests this address, also internal ones. The cover keeps its extension, so an `.html` file is stored and served from the domain of the web app. Scripts in it can read the account key of a visitor | Run |
-| S8 | `src/web/stats/render-stats.js:57`, `delete-dialog.js:45`, `edit-dialog.js:64` | Titles and addresses are inserted as HTML. Anyone can create a source with a script in its title, which then runs next to the admin password | Read |
-| S9 | `url-controller.ts:46-48` | If no chapter is newer than `date`, `findIndex` returns -1 and the start is wrong. This is the normal state after "hide all". In the test, a `limit` of 3 returned 12 chapters, or only 1 although 6 existed | Run |
+| S7 | `source-controller.ts`, parsers | Only partly fixed. Addresses of sources and covers are checked, and only images are stored. But the parsers don't use `publicAgent` yet, so a public host name that resolves or redirects to an internal address is still requested | Read |
 | S10 | `parser.ts:385`, `parse-madara.ts:244` | If one new chapter can't be opened (`404`, Cloudflare), all results for this series are lost, also the other new chapters. This repeats in every run while the page fails | Run |
 | S11 | `parse-madara.ts:171,190` | Ids and titles are sorted ascending, so the **least** frequent one wins. See [below](#madara-takes-the-least-frequent-title) | Run |
-| S12 | `source-storage.ts:29`, `parse-reaper.ts` | Sources of `reaperscans.com` are deleted at every start, but `POST /api/sources` still accepts them and the parser still exists. Users can follow a series, and lose it with the next restart. The chapters stay in `urls.json` without a source | Run |
-| S13 | `url-storage.ts:105` | The server doesn't start if two chapters have the same address and the first one is deleted by the same migration, for example `12.` and `12`. Chapters like `12.` can be stored. The same happens if a key differs from the `id` in the entry | Run; real data suspected |
-| S14 | `duplicates.ts:12-19` | A broken `duplicates.json` is replaced by an empty list, the backup isn't used. Accounts then lose the series stored with old ids | Read |
+| S12 | `source-storage.ts`, `parse-reaper.ts` | Sources of `reaperscans.com` are deleted at every start, but `POST /api/sources` still accepts them and the parser still exists. Users can follow a series, and lose it with the next restart. The chapters stay in `urls.json` without a source | Run |
 | S15 | `extract-source.js:30-33` in the extension | `leviatanscans.com` and `immortalupdates.com` are detected as type `leviathan`, which has no parser. The answer is always `500`. See [B9 in clients.md](clients.md#bugs) | Read |
-| S16 | `scheduler.ts:83-90` | If a description exists but the cover can't be loaded, the source is updated in every run. All accounts following it load their complete data again every 10 minutes | Run |
 | S17 | `generic-parser.ts:120` | The condition contains `rizzfables.com.` with a dot at the end, so browserless is never used | Run |
-| S18 | `scheduler.ts:139`, `url-storage.ts:188` | If two runs overlap, both add the same chapter. The second one changes `created`, and the chapter can become unread again | Run |
-| S19 | `parser.ts:3`, `parse-*.ts`, `utils/images.ts:20` | Only Madara has a time limit, and only until the headers arrive. One site that doesn't answer blocks the whole run, which is then killed without storing anything | Read |
-| S20 | `stats.ts:204`, `scheduler.ts:171` | The failure rates expect a run every 5 minutes, but it is every 10. They are half as high as they should be | Read |
-| S21 | `src/web/stats/render-stats.js:46-51` | The list starts with the text `undefined`. From the second refresh on, hosts without changes are listed twice | Read |
-| S22 | `src/web/stats/render-stats.js:81` | The warnings are always empty, so the warning icon, the dialog and the blacklist can't be reached | Read |
-| S23 | `url-storage.ts:158-161` | Chapters with the same date are sorted as text, 99 before 100. `requiredPerSource: 2` returned 99 and 98 instead of 100 and 99 | Run |
-| S24 | `utils/rate-limiter.ts:9`, `stats.ts:96` | Complete account keys are written to the log and to `ip-history.json` | Read |
+| S19 | `parser.ts:3`, `parse-*.ts` | Only Madara has a time limit, and only until the headers arrive. One site that doesn't answer blocks the whole run, which is then killed without storing anything | Read |
 | S25 | `parse-madara.ts:192` | Addresses with more than two folders are cut: `/en/manga/slug/` becomes `/en/manga/`. The source is then useless. Addresses without a slash at the end are never updated | Run (expression); affected sites suspected |
 | S26 | `utils/parse.ts:20,32` | An Asura slug without the random suffix loses a last word of 8 letters, `solo-leveling` becomes `solo-`. The client does the same | Run (function); real slugs suspected |
 
@@ -627,31 +672,31 @@ If all values appear equally often, the first title, or the smallest id, is used
 | Q3 | `generic-parser.ts:52-54` | If a followed series isn't on the page, another one with the same title replaces its data. For Asura the first 30 characters are enough | Read; real cases suspected |
 | Q4 | `generic-parser.ts:111` | Error pages and changed layouts cause no warning | Read |
 | Q5 | `utils/parse.ts:41` | Hosts like `site.co.uk` become `co.uk`. All such sites share warnings and the front page job | Run |
-| Q6 | `stats.ts:148,424` | New warnings don't clear the cache, so the host list can be outdated | Read |
-| Q7 | `stats.ts:382-394` | Hours are stored in UTC without a marker, but read as local time. The rates are wrong if the server doesn't use UTC. Warnings between 0:00 and 1:00 never count for the day | Read |
-| Q8 | `link-storage.ts:143` | When a source is deleted, accounts that stored it with an old id aren't marked as changed | Read |
-| Q9 | `link-controller.ts:102` | `sync` answers unknown ids at once with `404`. This shows which ids exist, and avoids the delay | Run |
-| Q10 | `subscriptions-controller.ts:9` | Logs the first and last 10 characters of the Google key | Read |
+| Q8 | `link-storage.ts` | When a source is deleted, accounts that stored it with an old id aren't marked as changed | Read |
+| Q9 | `link-controller.ts` | `sync` answers unknown ids at once with `404`. This shows which ids exist, and avoids the delay | Run |
 | Q11 | `parse-madara.ts:253-274` | If `admin-ajax.php` answers with an empty page and `200`, the third way isn't tried | Read |
 | Q12 | `parse-mangadex.ts:29` | If the number of chapters is a multiple of 100, one request is unnecessary | Read |
-| Q13 | `index.ts:50` | Missing files and covers return the start page with `200` | Run |
+| Q13 | `index.ts` | Missing files and covers return the start page with `200` | Run |
 | Q14 | `scheduler.ts:76` | Storing a cover writes back the title and address from the start of the run. Changes by the admin in the meantime are lost | Read |
-| Q15 | `link-storage.ts:71` | Deleted accounts, unused sources, old chapters, covers and `allTime` are never removed. The files only grow | Read |
+| Q15 | `link-storage.ts` | Deleted accounts, unused sources, old chapters, covers and `allTime` are never removed. The files only grow | Read |
 | Q16 | `server/package.json` | `body-parser` and `node-polyfill-webpack-plugin` aren't used | Read |
 
 The admin password and the browserless token in the source code are listed in [requirements.md](requirements.md#known-issues-not-changed).
 
 ## Measured costs
 
-Measured once with generated data: 500 sources, a desktop PC, Node 24. The live data wasn't used. All steps except the start of the worker block the server.
+Measured with generated data: 4,426 sources, 161,000 chapters (50 MB) and the warnings of an older version (45 MB), on a desktop PC with Node 24. The live data wasn't used. Other programs were running, so the values vary by about a third.
 
-| Step | 50,000 chapters (15 MB) | 200,000 chapters (60 MB) |
-| --- | --- | --- |
-| Loading `urls.json` at startup | 0.8 s | 5.4 s |
-| Writing `urls.json` after any change | 0.2 s | 0.45 s |
-| Sending all chapters to a worker, for each run and each new source | 0.16 s | 0.4 s |
-| `POST /api/urls/fetch`, 100 series, `date` 1 day ago | 22 ms | 19 ms |
-| `POST /api/urls/fetch`, 100 series, `date` 1 year ago | 0.38 s, 2.2 MB | 0.35 s, 3.9 MB |
-| Writing `links.json`, 500 accounts with 300 read chapters each | 0.2 s | 0.4 s |
+| Step | Time |
+| --- | --- |
+| First start with the files of an older version, without Firebase | 2.6 s, of this 1.0 s for reducing the warnings |
+| Each later start | 2.0 to 2.4 s, of this 1.2 to 1.5 s for `urls.json` |
+| Writing `urls.json` (42 MB) | 0.8 to 1.3 s in the background, blocks other requests for up to 0.1 s |
+| Writing `urls.json` at shutdown | 0.3 to 0.6 s |
+| Statistics without cache | 0.07 s, and 0.7 s until the 5.8 MB are sent |
+| `POST /api/urls/fetch`, 100 series, nothing new | 3 ms, 46 KB |
+| `POST /api/urls/fetch`, 250 series, `date` 30 days ago | 14 ms, 309 KB |
+| `POST /api/urls/fetch`, 250 series, `date` 90 days ago | 36 ms, 983 KB |
+| Memory after the start | 376 MB, 329 MB from the second start on |
 
-Loading the modules of a worker takes 0.6 s and 86 MB, before it gets the data.
+Sending all chapters to a worker takes about 0.4 s for each run and each new source. Loading the modules of a worker takes 0.6 s and 86 MB, before it gets the data. Both were measured with an older version.

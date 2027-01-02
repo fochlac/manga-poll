@@ -5,38 +5,27 @@ import {
     deleteLink,
     getLink,
     markSeen,
+    parseLinkData,
     replaceLinkData
 } from './link-storage'
-import { getSources } from './source-storage'
+import { getSource } from './source-storage'
+import { fromAccountKey, isAccountKey, toAccountKey } from './utils/keys'
 
 const MAX_FAILURES = 3
 const FAILURE_PERIOD = 10 * 1000
+// ids of sources and chapters
+const MAX_ID_LENGTH = 500
 const FAILURE_DELAY = Number(process.env.LINK_FAILURE_DELAY ?? 5000)
-
-function toKey ({ id, pw }: Link) {
-    return `${pw.slice(0, 2)}${id.slice(0, 5)}${pw[2]}${id.slice(5)}${pw.slice(3)}`
-}
-
-function fromKey (key: string) {
-    if (!/^\d{15}$/.test(key)) {
-        throw new Error('Invalid key.')
-    }
-    return {
-        id: `${key.slice(2, 7)}${key.slice(8, 13)}`,
-        pw: `${key.slice(0, 2)}${key[7]}${key.slice(13)}`
-    }
-}
 
 function createPayload (link: Link) {
     const { hiddenChapters, hide, sources, lastModified } = link
-    const sourceMap = getSources()
     const sourceIds = Array.from(new Set((sources || []).map(checkForDuplicate)))
 
     return {
-        key: toKey(link),
+        key: toAccountKey(link),
         hiddenChapters,
         hide,
-        sources: sourceIds.map((id) => sourceMap[id]).filter((source) => !!source),
+        sources: sourceIds.map(getSource).filter(Boolean),
         lastModified
     }
 }
@@ -63,7 +52,9 @@ function isValidOperation (operation: LinkOperation) {
     if (operation?.type === 'readAll') {
         return Number.isFinite(operation.until)
     }
-    return ['follow', 'unfollow', 'read'].includes(operation?.type) && typeof operation.id === 'string'
+    return ['follow', 'unfollow', 'read'].includes(operation?.type) &&
+        typeof operation.id === 'string' &&
+        operation.id.length <= MAX_ID_LENGTH
 }
 
 // Responds to requests with a wrong key slowly, to make guessing keys more expensive.
@@ -77,8 +68,17 @@ const handleKeyErrors = (handler) => (req, res) => {
     }
 }
 
+// Responds to broken data at once, it would be the same with the right key.
+const withLinkData = (handler: (data: Partial<LinkData>, req, res) => void) => (req, res) => {
+    const data = parseLinkData(req.body)
+    if (!data) {
+        return res.status(400).json({ valid: false })
+    }
+    handler(data, req, res)
+}
+
 const withLink = (handler: (link: Link, req, res) => void) => handleKeyErrors((req, res) => {
-    const { id, pw } = fromKey(req.params.key)
+    const { id, pw } = fromAccountKey(req.params.key)
     const link = getLink(id)
     if (!link) {
         throw new Error('Bad id or pw.')
@@ -91,17 +91,17 @@ const withLink = (handler: (link: Link, req, res) => void) => handleKeyErrors((r
 })
 
 export function linksController (app) {
-    app.post('/api/links', (req, res) => {
-        res.status(200).json({ valid: true, payload: createPayload(createLink(req.body)) })
-    })
+    app.post('/api/links', withLinkData((data, _req, res) => {
+        res.status(200).json({ valid: true, payload: createPayload(createLink(data)) })
+    }))
 
     /*
      * Applies the changes of a client and tells it what else has changed since its last sync. The payload is null, if
      * the client is up to date after applying its own changes.
      */
     app.post('/api/links/:key/sync', (req, res, next) => {
-        const { id } = /^\d{15}$/.test(req.params.key) ? fromKey(req.params.key) : { id: null }
-        if (id && !getLink(id)) {
+        const { key } = req.params
+        if (isAccountKey(key) && !getLink(fromAccountKey(key).id)) {
             return res.status(404).json({ valid: false, reason: 'unknown' })
         }
         next()
@@ -121,18 +121,18 @@ export function linksController (app) {
         })
     }))
 
-    app.put('/api/links/:key', handleKeyErrors((req, res) => {
-        const { id, pw } = fromKey(req.params.key)
+    app.put('/api/links/:key', withLinkData((data, req, res) => handleKeyErrors(() => {
+        const { id, pw } = fromAccountKey(req.params.key)
         if (!getLink(id)) {
             // restores accounts which got lost on the server
-            return res.status(200).json({ valid: true, payload: createPayload(createLink(req.body, id, pw)) })
+            return res.status(200).json({ valid: true, payload: createPayload(createLink(data, id, pw)) })
         }
         withLink((link) => {
-            replaceLinkData(link, req.body)
+            replaceLinkData(link, data)
             markSeen(link)
             res.status(200).json({ valid: true, payload: createPayload(link) })
         })(req, res)
-    }))
+    })(req, res)))
 
     app.get('/api/links/:key', withLink((link, req, res) => {
         const { changedSince } = req.query

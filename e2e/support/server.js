@@ -158,6 +158,12 @@ function createServer ({ folder, gateway }) {
 
         listDbFiles: () => fs.readdirSync(dbFolder),
 
+        // Content as text, e.g. of "urls.json.backup"
+        readRawDb: (filename) => fs.readFileSync(path.join(dbFolder, filename), 'utf8'),
+
+        // Time of the last write of each file
+        dbTimes: () => Object.fromEntries(fs.readdirSync(dbFolder).map((file) => [file, fs.statSync(path.join(dbFolder, file)).mtimeMs])),
+
         // Content of a file of the database, e.g. "links". The server writes changes after at most 500ms.
         readDb: (name) => JSON.parse(fs.readFileSync(path.join(dbFolder, `${name}.json`), 'utf8')),
 

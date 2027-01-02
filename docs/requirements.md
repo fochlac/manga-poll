@@ -51,5 +51,4 @@ Extracted from the extension, the web app and the server. The sections "Followin
 ## Known issues, not changed
 
 - Push notifications are disabled on the server (`sendTopicMessage`), the toggle in the web app has no effect.
-- The rate limiter only slows clients down, its 429 response can't be reached.
 - The admin password and the browserless token are part of the source code.

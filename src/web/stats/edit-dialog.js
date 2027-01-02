@@ -18,7 +18,7 @@ editButton.addEventListener('click', async () => {
         editButton.disabled = true
         editTitle.disabled = true
         editUrl.disabled = true
-        editError.innerHTML = ''
+        editError.innerText = ''
         fetch(`/api/sources/${td.dataset.source}`, {
             method: 'put',
             headers: { authentication: await getPassword(), 'Content-Type': 'application/json; charset=utf-8' },
@@ -33,7 +33,7 @@ editButton.addEventListener('click', async () => {
                     renderStats()
                 }
                 else {
-                    editError.innerHTML = 'Error deleting source!'
+                    editError.innerText = 'Error deleting source!'
                     resetPassword()
                 }
             })
@@ -41,7 +41,7 @@ editButton.addEventListener('click', async () => {
                 editButton.disabled = false
                 editTitle.disabled = false
                 editUrl.disabled = false
-                editError.innerHTML = 'Error deleting source!'
+                editError.innerText = 'Error deleting source!'
                 resetPassword()
             })
     }
@@ -61,7 +61,7 @@ export function checkClickForEditClick (e) {
             editDialog.dataset.source = td.dataset.source
             editTitle.value = td.dataset.title
             editUrl.innerText = td.dataset.url
-            editMangaTitle.innerHTML = td.dataset.title
+            editMangaTitle.innerText = td.dataset.title
         }
         return true
     }

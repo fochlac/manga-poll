@@ -6,21 +6,17 @@ admin.initializeApp({
     credential: admin.credential.cert(resolve(join(__dirname, '../firebase-credentials.json')))
 })
 
-console.log(
-    process.env.MANGA_GAPI_SERVER_KEY?.length
-        ? `GAPI Server key: ${process.env.MANGA_GAPI_SERVER_KEY.slice(
-            0,
-            10
-        )}*********${process.env.MANGA_GAPI_SERVER_KEY.slice(-10)}`
-        : 'No GAPI Server key.'
-)
+console.log(process.env.MANGA_GAPI_SERVER_KEY?.length ? 'GAPI Server key is set.' : 'No GAPI Server key.')
 
-async function getTopicSubscriptions (token) {
+async function getTopicSubscriptions (token: string): Promise<string[]> {
     if (!process.env.MANGA_GAPI_SERVER_KEY?.length) {
         return []
     }
     const headers = { authorization: `key=${process.env.MANGA_GAPI_SERVER_KEY}`, accept: 'application/json' }
-    const response = await fetch(`https://iid.googleapis.com/iid/info/${token}?details=true`, { headers })
+    const response = await fetch(`https://iid.googleapis.com/iid/info/${encodeURIComponent(token)}?details=true`, {
+        headers,
+        timeout: 10 * 1000
+    })
     const body = await response.json()
     if (response.status !== 200) {
         console.log('Error fetching token list: ' + JSON.stringify(body))
@@ -45,55 +41,44 @@ export function sendTopicMessage (topic) {
     // }, 100)
 }
 
+const isValid = ({ topics, key }) => typeof key === 'string' &&
+    (typeof topics === 'string' || Array.isArray(topics) && topics.every((topic) => typeof topic === 'string'))
+
+// Google might not be available, without this the rejected promise would stop the server
+const handleSubscriptions = (handler: (topics: string[], key: string) => Promise<void>) => async (req, res) => {
+    const { topics, key } = req.body
+    if (!isValid(req.body)) {
+        return res.status(400).json({ valid: false })
+    }
+    try {
+        await handler([].concat(topics), key)
+        res.status(200).json({ valid: true })
+    }
+    catch (err) {
+        console.log(`Error changing the topics of a subscription (${req.method}).`, err)
+        res.status(400).json({ valid: false })
+    }
+}
+
+const subscribe = (topics: string[], key: string) =>
+    Promise.all(topics.map((topic) => admin.messaging().subscribeToTopic([key], topic)))
+const unsubscribe = (topics: string[], key: string) =>
+    Promise.all(topics.map((topic) => admin.messaging().unsubscribeFromTopic([key], topic)))
+
 export function subscriptionsController (app) {
-    app.post('/api/subscriptions', async (req, res) => {
-        const { topics, key } = req.body
-
-        if ((typeof topics !== 'string' && !Array.isArray(topics)) || typeof key !== 'string') {
-            return res.status(400).json({ valid: false })
-        }
-
-        const newTopics: string[] = Array.isArray(topics) ? topics : [topics]
-
+    app.post('/api/subscriptions', handleSubscriptions(async (topics, key) => {
         const oldTopics = await getTopicSubscriptions(key)
+        const added = topics.filter((topic) => !oldTopics.includes(topic))
+        const removed = oldTopics.filter((topic) => !topics.includes(topic))
+        await subscribe(added, key)
+        await unsubscribe(removed, key)
+        console.log(`Subscribed ${added.length} topics, unsubscribed ${removed.length} topics.`)
+    }))
 
-        const subscribe = newTopics.filter((topic) => !oldTopics.includes(topic))
-        const unsubscribe = oldTopics.filter((topic) => !newTopics.includes(topic))
-
-        try {
-            if (subscribe.length) {
-                await Promise.all(subscribe.map((topic) => admin.messaging().subscribeToTopic([key], topic)))
-            }
-            if (unsubscribe.length) {
-                await Promise.all(unsubscribe.map((topic) => admin.messaging().unsubscribeFromTopic([key], topic)))
-            }
-            console.log(
-                (subscribe.length && `Subscribed ${subscribe.length} topics`) || '',
-                (unsubscribe.length && `Unsubscribed ${unsubscribe.length} topics`) || ''
-            )
-            res.status(200).json({ valid: true })
-        }
-        catch (err) {
-            console.log('error subscribing to topics', err)
-            res.status(400).json({ valid: false })
-        }
-    })
-
-    app.delete('/api/subscriptions', async (req, res) => {
-        const { topics, key } = req.body
-
-        const deleteTopics: string[] = Array.isArray(topics) ? topics : [topics]
+    app.delete('/api/subscriptions', handleSubscriptions(async (topics, key) => {
         const oldTopics = await getTopicSubscriptions(key)
-        const unsubscribe = (oldTopics.length && oldTopics) || deleteTopics
-
-        try {
-            await Promise.all(unsubscribe.map((topic) => admin.messaging().unsubscribeFromTopic([key], topic)))
-            console.log((unsubscribe.length && `Unsubscribed from ${unsubscribe.length} topics.`) || '')
-            res.status(200).json({ valid: true })
-        }
-        catch (err) {
-            console.log('error unsubscribing from topics', unsubscribe, err)
-            res.status(400).json({ valid: false })
-        }
-    })
+        const removed = oldTopics.length ? oldTopics : topics
+        await unsubscribe(removed, key)
+        console.log(`Unsubscribed from ${removed.length} topics.`)
+    }))
 }

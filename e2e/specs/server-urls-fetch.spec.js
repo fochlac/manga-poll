@@ -87,7 +87,7 @@ test.describe('POST /api/urls/fetch', () => {
         expect(payload[25].chapter).toBe('6')
     })
 
-    test('requiredPerSource appends newest chapters per source even if already present', async ({ server, api }) => {
+    test('requiredPerSource appends the newest chapters per source which aren\'t part of the result yet', async ({ server, api }) => {
         const chapters = [
             createChapter(a, 1, { age: 10 * DAY }),
             createChapter(a, 2, { age: 9 * DAY }),
@@ -104,15 +104,15 @@ test.describe('POST /api/urls/fetch', () => {
             'srcA:3', 'srcA:2', 'srcB:2', 'srcB:1'
         ])
 
-        // Combined with date: requiredPerSource appends duplicates (clients deduplicate)
+        // Combined with date: a:3 is already part of the result because of the limit
         const combined = await api.post('/urls/fetch', {
             sources: [a.id, b.id],
             date: Date.now() - DAY,
             limit: 1,
-            requiredPerSource: 1
+            requiredPerSource: 2
         })
         expect(combined.payload.map(({ sourceId, chapter }) => `${sourceId}:${chapter}`)).toEqual([
-            'srcB:2', 'srcB:1', 'srcA:3', 'srcA:3', 'srcB:2'
+            'srcB:2', 'srcB:1', 'srcA:3', 'srcA:2'
         ])
 
         // requiredPerSource without sources returns empty list
@@ -153,9 +153,7 @@ test.describe('POST /api/urls/fetch', () => {
         expect(byRequired.payload.map(({ id }) => id)).toEqual([chapters[1].id])
     })
 
-    test('bug S9: returns at most limit older chapters when nothing is newer than date', async ({ server, api }) => {
-        // S9 (docs/server.md): when no chapter is newer than date, findIndex returns -1 so index starts past the end.
-        test.fail()
+    test('returns at most limit older chapters when nothing is newer than date', async ({ server, api }) => {
         const chapters = Array.from({ length: 6 }, (_, index) =>
             createChapter(a, index + 1, { age: (6 - index) * DAY })
         )
@@ -169,9 +167,7 @@ test.describe('POST /api/urls/fetch', () => {
         expect(payload.map(({ chapter }) => chapter)).toEqual(['6', '5', '4'])
     })
 
-    test('bug S23: orders chapters with the same created timestamp numerically', async ({ server, api }) => {
-        // S23 (docs/server.md): same-timestamp chapters are compared with localeCompare so "99" sorts before "100".
-        test.fail()
+    test('orders chapters with the same created timestamp numerically', async ({ server, api }) => {
         const sameTime = Date.now() - HOUR
         const chapters = [98, 99, 100].map((number) => createChapter(a, number, { created: sameTime }))
         await server.start({ sources: [a], chapters })

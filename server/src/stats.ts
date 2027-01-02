@@ -1,20 +1,23 @@
-/* eslint-disable max-lines */
 import { getSources, registerSourceChangeCallback } from './source-storage'
 import { getSortedUrlKeysForSource, getUrls } from './url-storage'
+import { createUserHistory } from './user-history'
 import { adminUrl } from './utils/authentication'
-import { createWrite, getDbPath, readFile } from './utils/db'
-import { getUrlKey } from './utils/keys'
 import { getHost } from './utils/parse'
 import { debounce } from './utils/timing'
+import {
+    addToBlacklist,
+    DAY,
+    getBlacklist,
+    getSourceKey,
+    getWarnings,
+    HOUR,
+    parseTime,
+    storeWarning,
+    toDay,
+    toHour
+} from './warnings'
 
 declare global {
-    interface Warning {
-        date: number
-        message: string
-    }
-
-    type Stats = Record<string, HostStat>
-
     interface FailureRates {
         week: number
         day: number
@@ -28,432 +31,176 @@ declare global {
     }
 
     interface SourceStat {
+        id: string
         title: string
+        url: string
+        created: number
         latest: number
         count: number
-        chapterWarnings: Warning[]
-        failureRate: FailureRates
-    }
-
-    interface WarningCollection {
-        count: number
-        warnings: string[]
+        // number of warnings per hour or day
+        warnings: Record<string, number>
     }
 
     interface HostStat {
         latest: number
+        type: string
         sources: Record<string, SourceStat>
         count: number
-        warnings: any
-        chapterWarnings: WarningCollection[]
+        // all warnings including chapterWarnings
+        warnings: WarningCollection
+        chapterWarnings: WarningCollection
         url: string
         failureRate: FailureRates
     }
+
+    type Stats = Record<string, HostStat>
 }
 
-const warningsPath = getDbPath('warnings.json')
-const blacklistWarningsPath = getDbPath('warnings-blacklist.json')
-const ipStatsPath = getDbPath('ip-history.json')
-const writeWarnings = createWrite(warningsPath)
-const writeWarningsBlacklist = createWrite(blacklistWarningsPath)
-const writeIpHistory = createWrite(ipStatsPath)
-
-const warnings = readFile<any>(warningsPath)
-const warningsBlacklist = readFile<any>(blacklistWarningsPath) || {}
+const FETCH_INTERVAL = 10 * 60 * 1000
+const CACHE_TIME = 60 * 1000
+// warnings per fetch during the last week, and the number of chapters up to which a host is called unstable
+const UNSTABLE_RATE = 0.2
+const UNSTABLE_COUNT = 10
 
 export function createStatsEndpoints (app) {
-    const history = readFile(
-        ipStatsPath,
-        (history) => {
-            let hasChanges = false
-            if (!history.daily) {
-                history.daily = [{}]
-                hasChanges = true
-            }
-            if (!history.allTime) {
-                history.allTime = {}
-                hasChanges = true
-            }
-            return hasChanges
-        },
-        writeIpHistory
-    )
-
-    setInterval(() => {
-        if (history.daily.length >= 24) {
-            history.daily.shift()
-        }
-        history.daily.push({})
-        writeIpHistory(history)
-    }, 60 * 60 * 1000)
+    const users = createUserHistory()
 
     app.use((req, _res, next) => {
-        const uid = req.headers.msuid
+        users.add(req.headers.msuid)
         next()
-        const daily = history.daily
-
-        if (uid && !daily[daily.length - 1][uid]) {
-            daily[daily.length - 1][uid] = true
-            history.allTime[uid] = true
-            writeIpHistory(history)
-        }
     })
 
-    function evaluateHistory (stats) {
-        return Object.keys(stats).reduce(
-            (stats, uid) => {
-                const isAnon = uid.slice(0, 4) === 'anon'
-                stats[isAnon ? 'anon' : 'linked']++
-
-                return stats
-            },
-            {
-                anon: 0,
-                linked: 0
-            }
-        )
-    }
-
-    app.get('/api/stats/users', (req, res) => {
-        res.status(200).json({
-            valid: true,
-            payload: {
-                daily: evaluateHistory(Object.assign({}, ...history.daily)),
-                allTime: evaluateHistory(history.allTime)
-            }
-        })
+    app.get('/api/stats/users', (_req, res) => {
+        res.status(200).json({ valid: true, payload: users.count() })
     })
 
-    app.get('/api/stats/sources', async (req, res) => {
-        const stats = await getStats()
-        res.status(200).json({ valid: true, payload: stats })
+    app.get('/api/stats/sources', (_req, res) => {
+        res.status(200).json({ valid: true, payload: getStats() })
     })
 
-    app.post('/api/stats/warnings/blacklist', adminUrl, async (req, res) => {
-        const { message } = req?.body || {}
-        if (!message) {
+    app.post('/api/stats/warnings/blacklist', adminUrl, (req, res) => {
+        const { message } = req.body || {}
+        if (!message || typeof message !== 'string') {
             return res.status(400).json({ valid: false })
         }
-
-        warningsBlacklist[message] = true
-        writeWarningsBlacklist(warningsBlacklist)
-
-        res.status(200).json({valid: true, payload: warningsBlacklist})
+        addToBlacklist(message)
+        res.status(200).json({ valid: true, payload: getBlacklist() })
     })
-    app.get('/api/stats/warnings/blacklist', async (req, res) => {
-        res.status(200).json({ valid: true, payload: warningsBlacklist })
+
+    app.get('/api/stats/warnings/blacklist', (_req, res) => {
+        res.status(200).json({ valid: true, payload: getBlacklist() })
     })
 }
 
-export function logWarning (key, message, limit = 3) {
-    if (warningsBlacklist[message]) {
-        return
-    }
-    const timestamp = new Date().toISOString().slice(0, 14) + '00'
-    if (key.includes('--')) {
-        const host = key.split('--')[0]
-        warnings[host] = warnings[host] || { warnings: {}, chapterWarnings: {} }
-        warnings[host].chapterWarnings[key] = warnings[host].chapterWarnings[key] || {}
-        warnings[host].chapterWarnings[key][timestamp] = warnings[host].chapterWarnings[key][timestamp] || {
-            count: 0,
-            warnings: []
-        }
-
-        warnings[host].chapterWarnings[key][timestamp].count++
-        if (
-            !warnings[host].chapterWarnings[key][timestamp].warnings.includes(
-                message.replace(/(created.{0,3}:\s?)\d+/, '$10')
-            )
-        ) {
-            warnings[host].chapterWarnings[key][timestamp].warnings.push(
-                message.replace(/(created.{0,3}:\s?)\d+/, '$10')
-            )
-        }
-    }
-    else {
-        warnings[key] = warnings[key] || { warnings: {}, chapterWarnings: {} }
-        warnings[key].warnings[timestamp] = warnings[key].warnings[timestamp] || { count: 0, warnings: [] }
-
-        warnings[key].warnings[timestamp].count++
-        if (!warnings[key].warnings[timestamp].warnings.includes(message.replace(/(created.{0,3}:\s?)\d+/, '$10'))) {
-            warnings[key].warnings[timestamp].warnings.push(message.replace(/(created.{0,3}:\s?)\d+/, '$10'))
-        }
-    }
-    writeWarnings(warnings)
-    updateHosts()
+export function logWarning (key: string | number, message: string | number, limit?: number) {
+    storeWarning(String(key), String(message), limit)
+    resetStatsCache()
 }
 
-const emptyStats = (url, type, warnings = {}) => ({
-    latest: 0,
-    type,
-    sources: {},
-    count: 0,
-    warnings,
-    chapterWarnings: [],
-    url,
-    failureRate: {
-        week: 0,
-        day: 0,
-        hour: 0
-    }
-})
-
-const hourInMs = 60 * 60 * 1000
-const dayInMs = 24 * hourInMs
-const weekInMs = 7 * dayInMs
-const fetchesPerHour = 60 / 5
-const fetchesPerDay = 24 * fetchesPerHour
-const fetchesPerWeek = 7 * fetchesPerDay
-
-function checkIsBeforeYesterday (date) {
-    const today = new Date().toISOString().slice(0, 11) + '00:00'
-    const yesterday = new Date(Date.now() - dayInMs).toISOString().slice(0, 11) + '00:00'
-
-    if (date.split('T')[1]?.length && date.split('T')[1] !== '00:00') {
-        const timestamp = new Date(date).toISOString().slice(0, 11) + '00:00'
-        if (timestamp !== yesterday && timestamp !== today) {
-            return true
-        }
-    }
-    return false
-}
-
-async function cleanWarnings () {
-    const deletedDates = []
-    const sources = await getSources()
-    const hostMap = Object.values(sources).reduce((map, source) => {
-        const host = getHost(source.url)
-        map[host] = true
-        return map
-    }, {})
-
-    function deleteIfOld (warnings, date) {
-        if (Date.now() - new Date(date).getTime() > weekInMs + dayInMs) {
-            delete warnings[date]
-            if (!deletedDates.includes(date)) {
-                deletedDates.push(date)
-            }
-            return true
-        }
-        return false
-    }
-
-    Object.keys(warnings).forEach((key) => {
-        if (!hostMap[key]) {
-            console.log(`Found deprecated host "${key}". Deleting ...`)
-            delete warnings[key]
-            return
-        }
-
-        const hostWarnings = warnings[key]?.warnings
-        Object.keys(hostWarnings || {}).forEach((date) => {
-            if (!deleteIfOld(hostWarnings, date) && checkIsBeforeYesterday(date)) {
-                const timestamp = new Date(date).toISOString().slice(0, 11) + '00:00'
-                hostWarnings[timestamp] = mergeWarnings(hostWarnings[timestamp], hostWarnings[date])
-                delete hostWarnings[date]
-            }
-        })
-
-        Object.keys(warnings[key]?.chapterWarnings || {}).forEach((chapterKey) => {
-            const chapterWarnings = warnings[key].chapterWarnings[chapterKey]
-
-            Object.keys(chapterWarnings).forEach((date) => {
-                if (!deleteIfOld(chapterWarnings, date) && checkIsBeforeYesterday(date)) {
-                    const timestamp = new Date(date).toISOString().slice(0, 11) + '00:00'
-                    chapterWarnings[timestamp] = mergeWarnings(chapterWarnings[timestamp], chapterWarnings[date])
-                    delete chapterWarnings[date]
-                }
+// Combines the warnings of many sources, each message is only contained once per hour or day.
+function createWarningSum () {
+    const entries: Record<string, { count: number; messages: Set<string> }> = {}
+    return {
+        add (collection: WarningCollection = {}) {
+            Object.keys(collection).forEach((time) => {
+                const { count, warnings } = collection[time]
+                const entry = entries[time] = entries[time] || { count: 0, messages: new Set() }
+                entry.count += count
+                warnings.forEach((message) => entry.messages.add(message))
             })
-
-            if (Object.keys(warnings[key]?.chapterWarnings[chapterKey]).length === 0) {
-                delete warnings[key].chapterWarnings[chapterKey]
-            }
-        })
-
-        if (
-            Object.keys(warnings[key]?.chapterWarnings || {}).length === 0 &&
-            Object.keys(warnings[key]?.warnings || {}).length === 0
-        ) {
-            delete warnings[key]
-        }
-    })
-
-    if (deletedDates.length) {
-        console.log(`Removed Chapter-Warnings for dates: "${deletedDates.join('", "')}".`)
-        writeWarnings(warnings)
-    }
-}
-
-setInterval(() => cleanWarnings(), 60 * 1000)
-
-cleanWarnings()
-
-const makeCached = <T = any>(fn: () => T): { cachedFn: () => T; resetCache: () => void } => {
-    let isValid = false
-    let cache = null
-
-    return {
-        cachedFn: (...args) => {
-            if (!isValid) {
-                cache = fn(...args)
-                isValid = true
-            }
-            return cache
         },
-        resetCache: () => {
-            isValid = false
+        get: (): WarningCollection => Object.fromEntries(
+            Object.keys(entries).map((time) => [time, { count: entries[time].count, warnings: Array.from(entries[time].messages) }])
+        )
+    }
+}
+
+// Warnings in relation to the number of times the sources should have been fetched since the start of each period
+function getFailureRate (warnings: WarningCollection, sourceCount: number): FailureRates {
+    const now = Date.now()
+    const getRate = (start: number) => {
+        const count = Object.keys(warnings).reduce((sum, time) => parseTime(time) >= start ? sum + warnings[time].count : sum, 0)
+        return count / sourceCount / Math.max(Math.floor((now - start) / FETCH_INTERVAL), 1)
+    }
+
+    const today = parseTime(toDay(now))
+    return { week: getRate(today - 7 * DAY), day: getRate(today), hour: getRate(parseTime(toHour(now))) }
+}
+
+function createStats (): Stats {
+    const urls = getUrls()
+    const stats: Stats = {}
+    const chapterWarnings: Record<string, ReturnType<typeof createWarningSum>> = {}
+
+    Object.values(getSources()).forEach(({ id, title, url, type, created }) => {
+        const host = getHost(url)
+        const keys = getSortedUrlKeysForSource(id)
+        const latest = Number(urls[keys[0]]?.created || 0)
+        const warnings = getWarnings(host)?.chapterWarnings[getSourceKey(host, id)] || {}
+        chapterWarnings[host] = chapterWarnings[host] || createWarningSum()
+        chapterWarnings[host].add(warnings)
+        const hostStats = stats[host] = stats[host] || {
+            latest: 0,
+            type,
+            sources: {},
+            count: 0,
+            warnings: {},
+            chapterWarnings: {},
+            url: url.split('/').slice(0, 3).join('/'),
+            failureRate: null
         }
-    }
-}
 
-function mergeWarnings (w1 = { count: 0, warnings: [] }, w2 = { count: 0, warnings: [] }) {
-    return {
-        count: (w1.count || 0) + (w2.count || 0),
-        warnings: (w1.warnings || []).reduce((warnings, warning) => {
-            if (!warnings.includes(warning)) {
-                warnings.push(warning)
-            }
-            return warnings
-        }, [...w2.warnings])
-    }
-}
-
-function mergeWarningCollections (
-    wc1: Record<string, WarningCollection> = {},
-    wc2: Record<string, WarningCollection> = {}
-) {
-    return Object.keys(wc1).reduce(
-        (combi, date) => {
-            if (combi[date]) {
-                combi[date] = mergeWarnings(wc1[date], combi[date])
-            }
-            else {
-                combi[date] = wc1[date]
-            }
-            return combi
-        },
-        { ...wc2 }
-    )
-}
-
-async function getStatsDefault (): Promise<Stats> {
-    const urls = await getUrls()
-    const sources = await getSources()
-
-    const stats = Object.values(sources).reduce((stats, source) => {
-        const host = getHost(source.url)
-        const url = source.url.split('/').slice(0, 3).join('/')
-        stats[host] = stats[host] || emptyStats(url, source.type, warnings[host]?.warnings)
-        const sourceChapters = getSortedUrlKeysForSource(source.id).map((key) => urls[key])
-        const latest = Number(sourceChapters[0]?.created || 0)
-
-        const chapterWarnings = Object.keys(warnings[host]?.chapterWarnings || {})
-            .filter((key) => key.includes(getUrlKey({ host, chapter: '' }, source.id)))
-            .reduce(
-                (chWarnings, warningKey) =>
-                    mergeWarningCollections(warnings[host].chapterWarnings[warningKey], chWarnings),
-                {}
-            )
-
-        stats[host].chapterWarnings = mergeWarningCollections(stats[host].chapterWarnings, chapterWarnings)
-        stats[host].latest = stats[host].latest >= latest ? stats[host].latest : latest
-        stats[host].count += sourceChapters.length
-        stats[host].sources[source.id] = {
-            id: source.id,
-            title: source.title,
-            url: source.url,
-            created: source.created,
+        hostStats.latest = Math.max(hostStats.latest, latest)
+        hostStats.count += keys.length
+        hostStats.sources[id] = {
+            id,
+            title,
+            url,
+            created,
             latest,
-            count: sourceChapters.length,
-            warnings: Object.keys(chapterWarnings).reduce((warnings, date) => {
-                warnings[date] = chapterWarnings[date].count
-                return warnings
-            }, {})
-        }
-
-        return stats
-    }, {})
-
-    Object.keys(stats).forEach((host) => {
-        if (stats[host]?.warnings || stats[host]?.chapterWarnings) {
-            const warnings = mergeWarningCollections(stats[host]?.warnings, stats[host]?.chapterWarnings)
-            stats[host].warnings = warnings
-            const hour = new Date().toISOString().slice(0, 14) + '00'
-            const dayLimit = new Date(new Date().toISOString().slice(0, 11) + '00:00').getTime()
-            const weekLimit = new Date(new Date(Date.now() - weekInMs).toISOString().slice(0, 11) + '00:00').getTime()
-            const { weekWarnings, dayWarnings, hourWarnings } = Object.keys(warnings).reduce(
-                (col, date) => {
-                    if (date === hour) {
-                        col.hourWarnings += warnings[date].count
-                    }
-                    if (new Date(date).getTime() > dayLimit) {
-                        col.dayWarnings += warnings[date].count
-                    }
-                    if (new Date(date).getTime() > weekLimit) {
-                        col.weekWarnings += warnings[date].count
-                    }
-                    return col
-                },
-                {
-                    weekWarnings: 0,
-                    dayWarnings: 0,
-                    hourWarnings: 0
-                }
-            )
-
-            const sources = Object.keys(stats[host].sources).length
-            const minutes = new Date().getMinutes()
-            const hours = new Date().getHours()
-            const hourFetches = Math.max(Math.floor(minutes / 5), 1)
-            const dayFetches = Math.max(Math.floor((hours * 60 + minutes) / 5), 1)
-            const weekFailPercentage = weekWarnings / sources / (fetchesPerWeek + dayFetches)
-            const dayFailPercentage = dayWarnings / sources / dayFetches
-            const hourFailPercentage = hourWarnings / sources / hourFetches
-
-            stats[host].failureRate.week = weekFailPercentage
-            stats[host].failureRate.day = dayFailPercentage
-            stats[host].failureRate.hour = hourFailPercentage
+            count: keys.length,
+            warnings: Object.fromEntries(Object.keys(warnings).map((time) => [time, warnings[time].count]))
         }
     })
 
+    Object.entries(stats).forEach(([host, hostStats]) => {
+        const allWarnings = createWarningSum()
+        hostStats.chapterWarnings = chapterWarnings[host].get()
+        allWarnings.add(getWarnings(host)?.warnings)
+        allWarnings.add(hostStats.chapterWarnings)
+        hostStats.warnings = allWarnings.get()
+        hostStats.failureRate = getFailureRate(hostStats.warnings, Object.keys(hostStats.sources).length)
+    })
     return stats
 }
 
-let hosts: { stable: HostInfo[]; unstable: HostInfo[] } = { stable: [], unstable: [] }
+let cache: { stats: Stats; time: number } | null = null
 
-const statsCache = makeCached(getStatsDefault)
+export function getStats (): Stats {
+    // the failure rates depend on the time
+    if (!cache || Math.abs(Date.now() - cache.time) > CACHE_TIME) {
+        cache = { stats: createStats(), time: Date.now() }
+    }
+    return cache.stats
+}
 
-export const getStats = () => statsCache.cachedFn()
-
-export const resetStatsCache = () => statsCache.resetCache()
+export function resetStatsCache () {
+    cache = null
+    updateHosts()
+}
 
 registerSourceChangeCallback(resetStatsCache)
 
-export function getHosts () {
-    return hosts
-}
+let hosts: { stable: HostInfo[]; unstable: HostInfo[] } = { stable: [], unstable: [] }
 
-async function updateHostsRaw () {
-    const stats = await getStats()
+export const getHosts = () => hosts
 
-    hosts = Object.keys(stats).reduce(
-        (hosts, host) => {
-            let state = 'stable'
-            if (stats[host].count <= 10 || stats[host].failureRate?.week >= 0.1) {
-                state = 'unstable'
-            }
-            const hostInfo: HostInfo = {
-                name: host,
-                url: stats[host].url,
-                failureRate: stats[host].failureRate
-            }
-            hosts[state].push(hostInfo)
-            return hosts
-        },
-        { stable: [], unstable: [] }
-    )
-}
-
-export const updateHosts = debounce(updateHostsRaw, 500)
+export const updateHosts = debounce(() => {
+    hosts = { stable: [], unstable: [] }
+    Object.entries(getStats()).forEach(([name, { url, count, failureRate }]) => {
+        const isUnstable = count <= UNSTABLE_COUNT || failureRate.week >= UNSTABLE_RATE
+        hosts[isUnstable ? 'unstable' : 'stable'].push({ name, url, failureRate })
+    })
+}, 500)
 
 updateHosts()

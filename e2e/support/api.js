@@ -52,6 +52,7 @@ function createApi ({ server, clientIp }) {
         put: (path, body, headers) => request('PUT', path, body, headers),
         delete: (path, headers) => request('DELETE', path, undefined, headers),
         raw,
+        request,
         adminHeaders: () => ({ authentication: server.adminPassword() }),
 
         // The stored account including its sources

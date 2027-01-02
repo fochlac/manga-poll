@@ -1,5 +1,8 @@
 const zlib = require('zlib')
-const { test, expect, createAccount, createChapter, createSource } = require('../support')
+const fs = require('fs')
+const path = require('path')
+const { test, expect, ACCOUNT, createAccount, createChapter, createSource } = require('../support')
+const paths = require('../support/paths')
 
 test.describe('static files, covers, errors, and middleware', () => {
     test('serves web app files, SPA fallback on unknown GET paths, and JSON vs HTML 404s', async ({ server, api }) => {
@@ -18,10 +21,10 @@ test.describe('static files, covers, errors, and middleware', () => {
         expect(css.status).toBe(200)
         expect(css.headers['content-type']).toContain('text/css')
 
-        // Unknown GET path falls back to index.html with 200 and must-revalidate
+        // Unknown GET path falls back to index.html with 200
         const unknownGet = await api.raw('GET', '/some/unknown/client-route')
         expect(unknownGet.status).toBe(200)
-        expect(unknownGet.headers['cache-control']).toBe('must-revalidate')
+        expect(unknownGet.headers['cache-control']).toBe('no-cache')
         expect(unknownGet.text).toBe(root.text)
 
         // GET /api/* returns JSON 404
@@ -40,6 +43,26 @@ test.describe('static files, covers, errors, and middleware', () => {
         }
     })
 
+    test('only files with a hash in their name are cached without asking again', async ({ server, api }) => {
+        await server.start()
+        for (const file of ['/', '/stats.html', '/sw.js', '/index.js', '/index.css']) {
+            const first = await api.raw('GET', file)
+            expect(first.headers['cache-control']).toBe('no-cache')
+            const second = await api.raw('GET', file, { headers: { 'If-None-Match': first.headers.etag } })
+            expect(second.status).toBe(304)
+        }
+
+        const hashed = path.join(paths.web, 'e2e-test.0123456789abcdef.js')
+        fs.writeFileSync(hashed, '// test')
+        try {
+            const { headers } = await api.raw('GET', `/${path.basename(hashed)}`)
+            expect(headers['cache-control']).toBe('public, max-age=31536000, immutable')
+        }
+        finally {
+            fs.rmSync(hashed)
+        }
+    })
+
     test('serves downloaded cover images under /images and falls back on missing covers', async ({ server, api, sites }) => {
         await server.start({ accounts: [createAccount()] })
         const series = sites.madara.addSeries({
@@ -55,6 +78,8 @@ test.describe('static files, covers, errors, and middleware', () => {
         const cover = await api.raw('GET', imageUrl)
         expect(cover.status).toBe(200)
         expect(cover.headers['content-type']).toContain('image/png')
+        expect(cover.headers['cache-control']).toBe('public, max-age=2592000')
+        expect(cover.headers['x-content-type-options']).toBe('nosniff')
         // PNG magic header
         expect(cover.buffer.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]))
 
@@ -62,6 +87,7 @@ test.describe('static files, covers, errors, and middleware', () => {
         const missing = await api.raw('GET', '/images/nonexistent-cover.png')
         expect(missing.status).toBe(200)
         expect(missing.headers['content-type']).toContain('text/html')
+        expect(missing.headers['cache-control']).toBe('no-cache')
     })
 
     test('supports gzip compression, CORS preflight, and rejects malformed JSON', async ({ server, api }) => {
@@ -95,5 +121,72 @@ test.describe('static files, covers, errors, and middleware', () => {
         })
         expect(brokenJson.status).toBe(400)
         expect(typeof brokenJson.body).toBe('string')
+    })
+
+    test('the rate limit slows clients down and only blocks real abuse', async ({ server, api }) => {
+        await server.start({ accounts: [createAccount()] })
+        const sendRequests = async (count, ip) => {
+            const results = await Promise.all(Array.from({ length: count }, () => api.get('/sources/hosts', { proxy_ip: ip })))
+            return results.filter(({ status }) => status === 429)
+        }
+        expect(await sendRequests(299, '192.0.2.1')).toEqual([])
+        const blocked = await sendRequests(5, '192.0.2.1')
+        expect(blocked).toHaveLength(5)
+        expect(blocked[0].body).toEqual({ valid: false, message: 'Too many requests.' })
+
+        // others aren't affected, and it ends after 30 seconds
+        expect(await sendRequests(1, '192.0.2.2')).toEqual([])
+        await server.advance(30 * 1000)
+        expect(await sendRequests(1, '192.0.2.1')).toEqual([])
+    })
+
+    test('clients with many requests have to wait, until the next period starts', async ({ server, api }) => {
+        // the delay of 5 seconds takes one second
+        await server.start({}, { pauseFactor: 0.2 })
+        const measure = async () => {
+            const start = Date.now()
+            expect((await api.get('/sources/hosts')).status).toBe(200)
+            return Date.now() - start
+        }
+        for (let count = 1; count < 50; count++) {
+            await api.get('/sources/hosts')
+        }
+        expect(await measure()).toBeGreaterThan(950)
+        await server.advance(30 * 1000)
+        expect(await measure()).toBeLessThan(950)
+    })
+
+    test('account keys are neither written to the log nor to the user history', async ({ server, api }) => {
+        await server.start({ accounts: [createAccount()], 'ip-history': { daily: [{ [ACCOUNT.key]: true }], allTime: { [ACCOUNT.key]: true, anon_old: true } } })
+        await api.get(`/links/${ACCOUNT.key}`, { msuid: ACCOUNT.key })
+        await api.sync([{ type: 'read', id: 'a' }])
+        await api.put(`/links/${ACCOUNT.key}`, { hide: 5 }, { msuid: ACCOUNT.key })
+        await api.raw('GET', `/unknown/page?link=${ACCOUNT.key}`)
+        expect((await api.get('/stats/users', { msuid: 'anon_new' })).payload).toEqual({
+            daily: { anon: 1, linked: 2 },
+            allTime: { anon: 2, linked: 2 }
+        })
+
+        expect(await server.readDbFlushed('ip-history')).toEqual({
+            daily: [{ [`link_${ACCOUNT.id}`]: true, e2e: true, anon_new: true }],
+            allTime: { [`link_${ACCOUNT.id}`]: true, anon_old: true, e2e: true, anon_new: true }
+        })
+        expect(server.log).toContain(`/api/links/<account ${ACCOUNT.id}>/sync`)
+        expect(server.log).not.toContain(ACCOUNT.key)
+    })
+
+    test('the server survives if Google isn\'t available', async ({ server, api, sites }) => {
+        const find = sites.find
+        let respond
+        sites.find = (host) => host === 'iid.googleapis.com' ? { handle: (_req, res) => respond(res) } : find(host)
+        await server.start({}, { env: { MANGA_GAPI_SERVER_KEY: 'made-up-key' } })
+
+        for (respond of [(res) => res.destroy(), (res) => res.writeHead(502).end('<h1>Bad Gateway</h1>')]) {
+            const invalid = { status: 400, body: { valid: false }, payload: undefined }
+            expect(await api.post('/subscriptions', { topics: ['a'], key: 'token' })).toEqual(invalid)
+            expect(await api.request('DELETE', '/subscriptions', { topics: ['a'], key: 'token' })).toEqual(invalid)
+        }
+        expect(server.isRunning).toBe(true)
+        expect((await api.get('/sources')).status).toBe(200)
     })
 })
