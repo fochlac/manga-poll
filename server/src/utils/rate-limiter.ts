@@ -1,30 +1,22 @@
 import { maskKeys } from './keys'
 
+// Far more than one client with popup, service worker and web app needs, because it waits for most of the answers.
+const SLOW_DOWN = 50
+const BLOCK = 300
+const PERIOD = 30 * 1000
 const DELAY = 5000
 
-/*
- * From `slowDown` requests per period on, each request of this ip has to wait. Clients send most of their requests one
- * after another, so even several of them behind the same ip don't reach `block`.
- */
-export function createRateLimiter ({ slowDown, block, seconds }: { slowDown: number; block: number; seconds: number }) {
-    const requests = new Map<string, number>()
-    setInterval(() => requests.clear(), seconds * 1000)
+const requests = new Map<string, number>()
+setInterval(() => requests.clear(), PERIOD)
 
-    return (req, res, next) => {
-        const ip = String(req.headers.proxy_ip || req.socket.remoteAddress).replace('::ffff:', '')
-        const count = (requests.get(ip) || 0) + 1
-        requests.set(ip, count)
+export function rateLimiter (req, res, next) {
+    const ip = req.headers.proxy_ip || req.socket.remoteAddress
+    const count = (requests.get(ip) || 0) + 1
+    requests.set(ip, count)
 
-        if (count === slowDown || count === block) {
-            console.log(`IP ${ip} exceeded rate limit with ${count} requests in ${seconds} seconds. ${count === block ? 'Blocking' : 'Slowing down'}.`)
-        }
-        if (count >= block) {
-            return res.status(429).json({ valid: false, message: 'Too many requests.' })
-        }
-        console.log(`${req.method}-request from ip "${ip}" to ${maskKeys(req.originalUrl)}`)
-        if (count >= slowDown) {
-            return setTimeout(next, DELAY)
-        }
-        next()
+    if (count >= BLOCK) {
+        return res.status(429).json({ valid: false, message: 'Too many requests.' })
     }
+    console.log(`${req.method}-request ${count} from ip "${ip}" to ${maskKeys(req.originalUrl)}`)
+    count >= SLOW_DOWN ? setTimeout(next, DELAY) : next()
 }
