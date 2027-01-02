@@ -1,17 +1,9 @@
+// Injected by the popup if the tab has no content script
 import { extractSource } from './page-scripts/extract-source'
 
 const controller = chrome || browser
+const source = extractSource()
 
-function test () {
-    const result = extractSource()
-
-    if (result) {
-        controller.runtime.sendMessage(result)
-    }
+if (source) {
+    controller.runtime.sendMessage(source)
 }
-
-if (window?.sessionStorage) {
-    sessionStorage.setItem('hasMangaScout', 1)
-}
-
-test()

@@ -67,17 +67,19 @@ test('a new release is used', async ({ server, traffic, browser1 }) => {
     await installWorker(web)
     await expect(web.page.getByText('Designed and developed by Florian Riedel.')).toBeVisible()
 
+    const getVersions = () => web.page.evaluate(() => caches.keys())
+    const oldVersions = await getVersions()
     traffic.releaseWeb('Release 2')
-    // currently the first load still shows the old release
-    let loads = 0
+    // the first load still shows the old release and fetches the new one. Loading a page in the moment in which the
+    // worker is replaced can hang in Chromium (O25), so this waits for the end.
+    await web.page.reload()
     await expect.poll(async () => {
-        loads++
-        await web.page.reload()
-        await web.page.getByText('by Florian Riedel.').waitFor()
-        return web.page.getByText('Release 2 by Florian Riedel.').isVisible()
-        // the browser looks for a new service worker about a second after the page was loaded
-    }, { intervals: [2000], timeout: 20000 }).toBe(true)
-    expect(loads).toBeLessThanOrEqual(5)
+        const versions = await getVersions()
+        const state = await web.page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).active.state)
+        return versions.length === 1 && !oldVersions.includes(versions[0]) && state
+    }, { timeout: 20000 }).toBe('activated')
+    await web.page.reload()
+    await expect(web.page.getByText('Release 2 by Florian Riedel.')).toBeVisible()
     await expect.poll(web.tabBadge).toBe('4')
 
     // and it stays, and old caches are removed (B19)
@@ -151,6 +153,12 @@ test('B22: a second tab does not remove the chapters of the first one', async ({
     }).toBe(301)
     expect(await first.scrollFeed()).toContain('Story AAA - Ch. 1')
 
+    // a new tab doesn't load everything again within a minute
+    await first.page.evaluate(() => new Promise((resolve) => {
+        indexedDB.open('localforage').onsuccess = ({ target: { result } }) => {
+            result.transaction('keyvaluepairs', 'readwrite').objectStore('keyvaluepairs').delete('lastRefresh').onsuccess = () => resolve(result.close())
+        }
+    }))
     const count = traffic.sent('POST', '/api/urls/fetch').length
     const second = await browser1.openWeb()
     await expect.poll(() => traffic.sent('POST', '/api/urls/fetch').length).toBeGreaterThan(count)
@@ -158,8 +166,6 @@ test('B22: a second tab does not remove the chapters of the first one', async ({
     await second.markRead('Story BBB', 1)
     await expect.poll(first.tabBadge).toBe('')
     await first.page.bringToFront()
-    // B22: the start of each tab sets the shared maxOld back to 150 and drops everything else
-    test.fail()
     expect(await first.scrollFeed()).toContain('Story AAA - Ch. 1')
 })
 

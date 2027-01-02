@@ -181,8 +181,6 @@ test('B20: chapters with the same date are sorted by their number', async ({ ser
     const popup = await openPopup(browser1, 1)
     await popup.page.getByText('+4', { exact: true }).click()
     await expect.poll(async () => (await popup.chapters()).length).toBe(4)
-    // B20: db.js compares the numbers as text, so chapter 10 is the "oldest" one
-    test.fail()
     expect(await popup.chapters()).toEqual([11, 10, 9, 8].map((number) => `Story AAA - Ch. ${number}`))
 })
 
@@ -200,7 +198,5 @@ test('B21: nothing is requested at the end of a complete list', async ({ server,
         await expect.poll(() => traffic.requests.every(({ status }) => status)).toBe(true)
     }
     const limits = traffic.sent('POST', '/api/urls/fetch').map(({ limit }) => limit)
-    // B21: each scroll event at the end asks for 100 more chapters
-    test.fail()
     expect(Math.max(...limits)).toBeLessThanOrEqual(250)
 })

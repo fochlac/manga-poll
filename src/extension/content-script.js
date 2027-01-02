@@ -4,59 +4,41 @@ import { trackProgress } from './page-scripts/track-reading-progress'
 
 const controller = chrome || browser
 
-function test () {
-    const result = extractSource()
+// Some sites create their content after the page was loaded
+const RETRY_DELAY = 1500
+// Only these get the key of the account. Never search the address for a host name, it can be part of any address.
+const WEB_APP_ORIGINS = ['https://manga.fochlac.com', 'http://localhost:43214']
 
-    if (result) {
-        controller.runtime.sendMessage({
-            action: 'PAGE_MATCH',
-            source: result
-        }, (response) => {
-            if (response?.action === 'SHOW_BOOKMARK' && localStorage.getItem(result.url) !== 'hidden') {
-                renderBookmark(result)
-            }
-            else if (response?.action === 'TRACK_PROGRESS') {
-                trackProgress(response.url, response.source)
-            }
-        })
-    }
+// This runs on every page the user visits: the page comes first, and nothing is changed or sent without a detected series.
+const whenIdle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 1000 }) : setTimeout(fn, 1))
 
-    // if (
-    //     document.documentElement.innerHTML.includes('ts-breadcrumb bixbox') ||
-    //     document.querySelector('.readingnavtop .backseries a, .headpost .allc a, #content .hentry .thumb img')
-    // ) {
-    //     controller.runtime.sendMessage({
-    //         action: 'SOURCES'
-    //     }, (response) => {
+function detect () {
+    const source = extractSource()
+    if (!source) return false
 
-    //     })
-    // }
-    // else if (window.location.host.includes('reaperscans.com')) {
-
-    // }
+    controller.runtime.sendMessage({ action: 'PAGE_MATCH', source }, (response) => {
+        if (response?.action === 'SHOW_BOOKMARK' && localStorage.getItem(source.url) !== 'hidden') {
+            renderBookmark(source)
+        }
+        else if (response?.action === 'TRACK_PROGRESS') {
+            trackProgress(response.url, response.source)
+        }
+    })
+    return true
 }
 
-if (window?.sessionStorage) {
-    sessionStorage.setItem('hasMangaScout', 1)
-}
-
-if (location.href.includes('manga.fochlac.com') || location.href.includes('localhost:43214')) {
-    chrome.storage.sync.get('link', ({link}) => {
+if (WEB_APP_ORIGINS.includes(location.origin)) {
+    controller.storage.sync.get('link', ({ link }) => {
         sessionStorage.setItem('MangaScoutLinkKey', link?.key || 'unlinked')
     })
 }
-
-function runOnce (fn) {
-    let hasRun = false
-    return (...args) => {
-        if (!hasRun) {
-            hasRun = true
-            fn(...args)
-        }
-    }
+else {
+    whenIdle(() => detect() || setTimeout(() => whenIdle(detect), RETRY_DELAY))
 }
 
-const startup = runOnce(test)
-
-document.addEventListener('DOMContentLoaded', () => startup())
-setTimeout(() => startup(), 1500)
+// the popup asks for the series of the active tab
+controller.runtime.onMessage.addListener((request, _sender, sendResponse) => {
+    if (request?.action === 'GET_SOURCE') {
+        sendResponse(extractSource())
+    }
+})

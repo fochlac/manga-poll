@@ -1,9 +1,14 @@
 import makeAtom from 'tiny-atom'
 import { API } from '../../common/api'
+import { reuseEntries, reuseList, reuseObject } from '../../common/chapters'
+import { hasOpenPage, registerPage } from '../../common/lock'
 import { createSchedule } from '../../common/schedule'
 import { getLinkQuery } from '../../common/settings'
 import { createSync } from '../../common/sync'
 import { routeList, URL_LIST, routes, IMPRESSUM } from '../constants/routes'
+
+const REFRESH_INTERVAL = 60 * 1000
+const DEFAULT_MAX_OLD = 150
 
 export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
     const api = API(baseUrl, db)
@@ -11,6 +16,11 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
     // failed changes stay queued and are sent with the next refresh
     const pushChanges = () => sync.sync().catch(console.error)
     const createSourceMap = (sources) => Object.fromEntries(sources.map((source) => [source.id, source]))
+    // false until this page knows that there are no older chapters
+    let hasMore = true
+    const refresh = async (options) => {
+        ({ hasMore } = await sync.refresh(options))
+    }
 
     const getCurrentLocation = () => {
         const match = routeList.find(([url]) => String(location.pathname).toLowerCase() === url)
@@ -33,22 +43,18 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
         },
         {
             async initStore ({ set }) {
-                await db.urls.setMaxOld()
-                const [hide, sources, urls, settings, link, maxOld] = await Promise.all([
-                    db.urls.getHide(),
-                    db.sources.read(),
-                    db.urls.read(),
-                    db.settings.local.read(),
-                    db.link.read(),
-                    db.urls.getMaxOld()
-                ])
-
+                const { hide, sources, urls, settings, link, ...stored } = await db.getInitialState()
+                // other tabs still show the chapters they have loaded
+                const maxOld = await isOnlyPage ? DEFAULT_MAX_OLD : stored.maxOld
                 set({ isLoading: false, maxOld, hide, sources: createSourceMap(sources), urls, link, settings })
+                if (maxOld !== stored.maxOld) {
+                    await db.urls.setMaxOld(maxOld)
+                }
             },
             navigate ({ set }, key, params, query) {
                 routes[key] && history.pushState(null, '', routes[key])
                 set({
-                    route: { key, params, query }
+                    route: { key, params, query, overlay: null }
                 })
             },
             overlay ({ set, get }, overlay) {
@@ -57,12 +63,12 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
                 })
             },
             triggerFetch () {
-                interval.triggerInstantly()
+                schedule.trigger()
             },
             async connectToLink (_atom, key) {
                 await pushChanges()
                 await sync.connect(key)
-                interval.triggerInstantly()
+                schedule.trigger()
             },
             async createNewLink () {
                 await sync.create()
@@ -115,12 +121,14 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
                 await db.urls.hideAll()
                 pushChanges()
             },
-            incrementMaxOld () {
+            async incrementMaxOld ({ get }) {
                 // called for every scroll event at the end of the list
-                if (!loadingMore) {
-                    loadingMore = db.urls.getMaxOld()
-                        .then((maxOld) => db.urls.setMaxOld(maxOld + 100))
-                        .then(() => sync.refresh())
+                if (!loadingMore && hasMore) {
+                    const maxOld = get().maxOld + 100
+                    loadingMore = refresh({ limit: maxOld })
+                        .then(() => db.urls.setMaxOld(maxOld))
+                        // it's repeated with the next scroll event
+                        .catch(console.error)
                         .finally(() => {
                             loadingMore = null
                         })
@@ -130,67 +138,91 @@ export const createAtom = (db, baseUrl = 'https://manga.fochlac.com') => {
         }
     )
 
-    const eventPopstate = 'popstate'
-    const eventPushState = 'pushState'
-    const eventReplaceState = 'replaceState'
-    const eventHashchange = 'hashchange'
-    const events = [
-        eventPopstate,
-        eventPushState,
-        eventReplaceState,
-        eventHashchange
-    ]
-
     function handleLocationUpdate () {
         atom.set({
-            route: { key: getCurrentLocation() }
+            route: { key: getCurrentLocation(), overlay: null }
         })
     }
-    for (const event of events) {
-        addEventListener(event, handleLocationUpdate)
-    }
+    addEventListener('popstate', handleLocationUpdate)
+    addEventListener('hashchange', handleLocationUpdate)
+
+    const isOnlyPage = hasOpenPage().then((isOpen) => !isOpen)
+    isOnlyPage.then(registerPage)
 
     const initialized = atom.dispatch('initStore')
 
-    let prune = true
-    const interval = createSchedule({
+    // only the first refresh drops old chapters, later they might be visible in the detail view
+    let isFirstRefresh = true
+    const schedule = createSchedule({
         callback: async () => {
-            await initialized
-            // only the first refresh drops old chapters, later they might be visible in the detail view
-            const options = { prune }
-            prune = false
-            await sync.refresh(options).catch(console.error)
-        },
-        interval: 60 * 1000,
-        isActive: true,
-        updater: (lastPing, nextPing) => {
-            const { fetchTime } = atom.get()
-            if (!fetchTime?.lastPing || fetchTime?.lastPing !== lastPing || fetchTime?.nextPing !== nextPing) {
-                atom.set({
-                    fetchTime: { lastPing, nextPing }
-                })
+            const canPrune = isFirstRefresh ? () => isOnlyPage : undefined
+            isFirstRefresh = false
+            try {
+                await initialized
+                await refresh({ canPrune })
             }
-        }
+            catch (e) {
+                console.error(e)
+            }
+        },
+        interval: REFRESH_INTERVAL,
+        updater: (lastPing, nextPing) => atom.set({ fetchTime: { lastPing, nextPing } })
     })
 
-    db.onChange(async (keys) => {
-        const hasChanged = (...names) => names.some((name) => keys.includes(name))
+    async function start () {
+        await initialized
+        const { lastRefresh } = await db.getInitialState()
+        const age = Date.now() - lastRefresh?.time
+        if (!(age >= 0 && age < REFRESH_INTERVAL)) {
+            return schedule.trigger()
+        }
+        // The service worker or the last popup has just loaded the chapters. Changes of the account are only a small request.
+        isFirstRefresh = false
+        hasMore = lastRefresh.hasMore
+        schedule.start(lastRefresh.time)
+        await sync.loadMissing({ force: true })
+    }
+    start().catch(console.error)
 
-        if (hasChanged('hide', 'hidden', 'urls')) {
-            atom.set({ urls: await db.urls.read() })
+    const changedKeys = new Set()
+    let updating = null
+
+    async function readChanges () {
+        while (changedKeys.size) {
+            const hasChanged = (...names) => names.some((name) => keys.has(name))
+            const keys = new Set(changedKeys)
+            changedKeys.clear()
+            const values = {}
+            if (hasChanged('hide', 'hidden', 'urls')) {
+                values.urls = await db.urls.read()
+            }
+            if (hasChanged('sources')) {
+                const current = Object.values(atom.get().sources)
+                const sources = reuseList(current, reuseEntries(current, await db.sources.read()))
+                values.sources = sources === current ? atom.get().sources : createSourceMap(sources)
+            }
+            if (hasChanged('maxOld')) {
+                values.maxOld = await db.urls.getMaxOld()
+            }
+            if (hasChanged('localSettings')) {
+                values.settings = reuseObject(atom.get().settings, await db.settings.local.read())
+            }
+            if (hasChanged('link')) {
+                values.link = reuseObject(atom.get().link, await db.link.read())
+            }
+            const changes = Object.entries(values).filter(([name, value]) => atom.get()[name] !== value)
+            if (changes.length) {
+                atom.set(Object.fromEntries(changes))
+            }
         }
-        if (hasChanged('sources')) {
-            atom.set({ sources: createSourceMap(await db.sources.read()) })
-        }
-        if (hasChanged('maxOld')) {
-            atom.set({ maxOld: await db.urls.getMaxOld() })
-        }
-        if (hasChanged('localSettings')) {
-            atom.set({ settings: await db.settings.local.read() })
-        }
-        if (hasChanged('link')) {
-            atom.set({ link: await db.link.read() })
-        }
+    }
+
+    // one after another, otherwise older values might replace newer ones
+    db.onChange((keys) => {
+        keys.forEach((key) => changedKeys.add(key))
+        updating = updating || initialized.then(readChanges).catch(console.error).finally(() => {
+            updating = null
+        })
     })
 
     return atom

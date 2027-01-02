@@ -33,12 +33,10 @@ for (const kind of ['series', 'chapter']) {
         await expect.poll(() => traffic.sent('POST', SOURCES).length).toBe(types.length)
         expect(bySourceType(traffic.sent('POST', SOURCES))).toEqual(bySourceType(types.map((type) => mangaSites[type].source)))
 
-        // B9: the server has no parser for leviathan, so following always fails there. Current behaviour.
-        const expected = serverTypes.filter((type) => type !== 'leviathan')
-        await expect.poll(async () => (await api.followed()).sort()).toEqual([...expected].sort())
-        for (const [index, { page, banner, retry }] of pages.entries()) {
+        await expect.poll(async () => (await api.followed()).sort()).toEqual([...serverTypes].sort())
+        for (const { page, banner, retry } of pages) {
             await expect(banner, page.url()).toBeHidden()
-            await expect(retry, page.url()).toHaveCount(types[index] === 'leviathan' ? 1 : 0)
+            await expect(retry, page.url()).toHaveCount(0)
         }
     })
 }
@@ -128,8 +126,6 @@ test('B13: an error while following is explained', async ({ server, traffic, bro
     await banner.waitFor({ state: 'attached' })
     await follow()
     await expect(retry).toBeAttached()
-    // B13: bookmark-banner.js calls div.getElementById(), which doesn't exist
-    test.fail()
     await expect(page.getByText(/Unable to/)).toBeAttached({ timeout: 1000 })
 })
 
@@ -141,8 +137,8 @@ test('B14: the title is not inserted as HTML into the page', async ({ server, br
         html: html(`<div id="container"><div class="info"><h1 class="subj">${title.replace(/</g, '&lt;')}</h1></div></div>`)
     })
     await banner.waitFor({ state: 'attached' })
-    // B14: bookmark-banner.js uses innerHTML for it
-    test.fail()
+    // on the page and in the banner
+    await expect(page.getByText(title, { exact: true })).toHaveCount(2)
     expect(await page.locator('#injected').count()).toBe(0)
 })
 
@@ -153,12 +149,20 @@ test('B1: the key of the account is only given to the web app', async ({ server,
     const web = await browser1.openWeb()
     await expect.poll(() => readKeys(web.page)).toContain(ACCOUNT.key)
 
-    const { page, banner } = await openReaderPage(browser1, {
-        url: 'https://manhua.example/manga/solo-hero/?from=manga.fochlac.com',
-        html: mangaSites.madara.series.html
-    })
-    await banner.waitFor({ state: 'attached' })
-    // B1: content-script.js searches the host in the complete address
-    test.fail()
-    expect(await readKeys(page)).not.toContain(ACCOUNT.key)
+    const foreignPages = [
+        'https://manhua.example/manga/solo-hero/?from=manga.fochlac.com',
+        'https://manhua.example/manga/manga.fochlac.com/',
+        'https://manhua.example/manga/solo-hero/?url=https://manga.fochlac.com/&other=http://localhost:43214',
+        'https://manga.fochlac.com.example.com/manga/solo-hero/',
+        'https://manga.fochlac.com.example/manga/solo-hero/',
+        'https://other.manga.fochlac.com/manga/solo-hero/',
+        'http://manga.fochlac.com:8080/manga/solo-hero/'
+    ]
+    const readers = await openReaderPages(browser1, foreignPages.map((url) => ({ url, html: mangaSites.madara.series.html })))
+    for (const { page, banner } of readers) {
+        // the content script is done
+        await expect(banner, page.url()).toBeAttached()
+        expect(await readKeys(page), page.url()).not.toContain(ACCOUNT.key)
+        expect(await page.evaluate(() => Object.keys(sessionStorage)), page.url()).toEqual([])
+    }
 })

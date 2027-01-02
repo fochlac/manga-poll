@@ -1,5 +1,3 @@
-import 'regenerator-runtime/runtime.js'
-
 import { render } from 'preact'
 import { Provider } from '../web/utils/atom'
 import { Router } from '../web/components/molecules/Router'

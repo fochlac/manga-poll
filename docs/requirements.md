@@ -50,5 +50,5 @@ Extracted from the extension, the web app and the server. The sections "Followin
 
 ## Known issues, not changed
 
-- Push notifications are disabled on the server (`sendTopicMessage`), the toggle in the web app has no effect.
+- Push notifications are disabled on the server (`sendTopicMessage`) and removed from the web app.
 - The admin password and the browserless token are part of the source code.

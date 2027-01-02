@@ -673,7 +673,6 @@ Missing numbers were fixed.
 | # | Where | Problem | State |
 | --- | --- | --- | --- |
 | S7 | `parser/cloudflare.ts` | If a page looks like a Cloudflare check, Chromium opens it. Chromium would also follow a redirect to an internal address. All other requests are protected | Read |
-| S15 | `extract-source.js:30-33` in the extension | `leviatanscans.com` and `immortalupdates.com` are detected as type `leviathan`, which has no parser. The answer is always `500`. See [B9 in clients.md](clients.md#bugs) | Read |
 | S26 | `utils/parse.ts:20,32` | An Asura slug without the random suffix loses a last word of 8 letters, `solo-leveling` becomes `solo-`. The client does the same | Run (function); real slugs suspected |
 
 ### Oddities

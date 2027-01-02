@@ -94,6 +94,55 @@ test('older formats: one list of read chapters, objects and duplicates', async (
     expect((await browser.readStorage('sync')).uid).toBe('anon_0123456789abcdefghij')
 })
 
+test('the web app keeps the data of older releases', async ({ server, browser1 }) => {
+    await server.start({ sources, chapters })
+    // a page of the same origin without scripts
+    const page = await browser1.openPage('https://manga.fochlac.com/site.webmanifest')
+    // the same as localForage 1.9
+    await page.evaluate((values) => new Promise((resolve, reject) => {
+        const request = indexedDB.open('localforage', 2)
+        request.onerror = () => reject(request.error)
+        request.onupgradeneeded = () => ['keyvaluepairs', 'local-forage-detect-blob-support'].forEach((name) => request.result.createObjectStore(name))
+        request.onsuccess = () => {
+            const transaction = request.result.transaction('keyvaluepairs', 'readwrite')
+            Object.entries(values).forEach(([key, value]) => transaction.objectStore('keyvaluepairs').put(value, key))
+            transaction.oncomplete = () => resolve(request.result.close())
+        }
+    }), { link: null, uid: 'anon_0123456789abcdefghij', hide, sources, urls: JSON.stringify(chapters), ...splitHidden, localSettings: JSON.stringify({ dark: true }) })
+    await page.close()
+
+    const web = await browser1.openWeb()
+    await expect.poll(async () => (await web.unreadChapters()).sort()).toEqual([...UNREAD].sort())
+    expect((await web.colors()).background).toBeLessThan(60)
+    await web.markRead('Story BBB', 2)
+    await web.reload()
+    await expect.poll(web.unreadChapters).toEqual(['Story AAA - Ch. 3'])
+    await web.showStories()
+    await expect.poll(web.stories).toEqual(['Story AAA', 'Story BBB'])
+})
+
+test('old data that arrives after the migration', async ({ server, api, openBrowser }) => {
+    await server.start({ sources, chapters, accounts: [createAccount({ sources, hide, hiddenChapters: { [aaa2.id]: true }, lastSeen: 0 })] })
+    const browser = await openBrowser()
+    await browser.connect(ACCOUNT.key, { hide })
+    await browser.runAlarms()
+    await expect.poll(browser.badge).toBe('3')
+
+    // another device has written the synced storage, and an older version was used here for a while
+    const local = await browser.readStorage('local')
+    expect(local.urlsVersion).toBeTruthy()
+    await browser.closeWithStorage({
+        sync: { link: { key: ACCOUNT.key, lastModified: 5 }, uid: 'anon_', hide: String(hide) },
+        local: { ...local, hiddenRegistry: JSON.stringify(['hiddenChapters_0']), hiddenChapters_0: JSON.stringify({ [bbb1.id]: true }) }
+    })
+    const next = await openBrowser({ profile: browser.profile })
+    const popup = await expectData(next)
+    expect((await next.readStorage('sync')).uid).toBe(ACCOUNT.key)
+    expect(Object.keys(await next.readStorage('local')).filter((key) => /^hidden./.test(key))).toEqual([])
+    await popup.unfollow('Story BBB')
+    await expect.poll(api.followed).toEqual(['aaa'])
+})
+
 test.describe('asura', () => {
     // Everything that was stored by older versions: several hosts, and a suffix that changed with each build of the site
     const host = 'asuracomic.net'
@@ -134,8 +183,25 @@ test.describe('asura', () => {
         const browser = await update(openBrowser, { ...storage, local: { ...storage.local, hiddenChapters: JSON.stringify({ [oldChapters[1].id]: true }) } })
         const popup = await browser.openPopup()
         await expect.poll(popup.chapters).toContain('Solo Hero - Ch. 1')
-        // B12: db.js changes the ids of the chapters, but not those of the read ones
-        test.fail()
         expect(await popup.unreadChapters()).toEqual(['Solo Hero - Ch. 3'])
+    })
+
+    test('read chapters of an older version on another device', async ({ server, api, openBrowser }) => {
+        const current = oldChapters.map((chapter) => ({ ...chapter, id: chapter.id.replace(/^[^-]+/, 'asurascans.com'), host: 'asurascans.com' }))
+        await server.start({
+            sources: [{ ...oldSource, ...mangaSites.asura.source }], chapters: current, accounts: [createAccount({ sources: [oldSource], hide, lastSeen: 0 })]
+        })
+        const browser = await openBrowser()
+        await browser.connect(ACCOUNT.key, { hide })
+        await browser.runAlarms()
+        await expect.poll(browser.badge).toBe('3')
+
+        // it replaces the lists of the account, and its link in the synced storage has a date
+        await api.put(`/links/${ACCOUNT.key}`, { hiddenChapters: { [oldChapters[1].id]: true } })
+        await browser.writeStorage('sync', { link: { key: ACCOUNT.key, lastModified: Date.now() } })
+        await browser.runAlarms()
+        await expect.poll(browser.badge).toBe('2')
+        const popup = await browser.openPopup()
+        await expect.poll(popup.unreadChapters).toEqual(['Solo Hero - Ch. 3'])
     })
 })

@@ -74,8 +74,7 @@ const webConfig = {
     devtool: 'inline-source-map',
     resolve: {
         alias: {
-            ...baseAlias,
-            localforage: path.resolve(__dirname, 'src/web/utils/localforage.js')
+            ...baseAlias
         },
         extensions: ['.js', '.jsx', '.ts', '...']
     },

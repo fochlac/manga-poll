@@ -172,7 +172,5 @@ test('B16: a failure while creating an account is shown', async ({ server, traff
     await popup.clickButton('Generate')
     await expect.poll(() => traffic.sent('POST', '/api/links')).toHaveLength(1)
     expect(await popup.linkNumber()).toBe('Unlinked')
-    // B16: LinkingSection.jsx doesn't handle the error
-    test.fail()
     await expect(popup.page.getByText(/^(Error|Unable|Failed)|try again/i)).toBeVisible({ timeout: 2000 })
 })

@@ -74,13 +74,13 @@ test('a series is not added if the server is unavailable', async ({ server, site
 
     await server.stop()
     await page.getByText('Track Updates').dispatchEvent('click')
-    // The button offers a retry. The explanation is missing: bookmark-banner.js calls div.getElementById(), which doesn't exist.
-    await expect(page.getByText('Retry')).toBeAttached()
+    await expect(page.getByText('Retry', { exact: true })).toBeAttached()
+    await expect(page.getByText(/^Unable to create bookmark/)).toBeAttached()
     await popup.showStories()
     expect(await popup.stories()).toEqual(titles(...ids))
 
     await server.start()
-    await page.getByText('Retry').dispatchEvent('click')
+    await page.getByText('Retry', { exact: true }).dispatchEvent('click')
     await expect.poll(popup.stories).toEqual(['My Story', ...titles(...ids)])
 })
 

@@ -153,8 +153,6 @@ test('B4: all chapters stay in the details while the extension refreshes', async
     await server.scrape()
     await browser1.runAlarms()
     await expect.poll(popup.detailChapters).toContain('Ch. 45')
-    // B4: the alarm drops everything that isn't part of the feed
-    test.fail()
     expect(await popup.detailChapters()).toHaveLength(45)
 })
 

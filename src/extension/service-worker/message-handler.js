@@ -2,6 +2,16 @@ import { getHost, isLocked } from '../../common/utils'
 
 const controller = chrome || browser
 
+// fanfox has leading zeros and volumes: "001" or "12 (Vol. 2)"
+const simplify = (chapter) => String(chapter).replace(/\s*\(Vol\..*\)$/, '').replace(/^0+(?=\d)/, '')
+
+function findChapter (urls, chapter) {
+    const exact = urls.find((url) => url.chapter === chapter)
+    const similar = urls.filter((url) => simplify(url.chapter) === simplify(chapter))
+    // the same number in several volumes is ambiguous
+    return exact || (similar.length === 1 ? similar[0] : undefined)
+}
+
 export function initMessageHandler (db, sync) {
     const handlers = {
         async PAGE_MATCH ({ source: page }) {
@@ -14,7 +24,7 @@ export function initMessageHandler (db, sync) {
             }
             if (page.chapter) {
                 const { newUrls } = await db.urls.read()
-                const url = newUrls.find(({ sourceId, chapter }) => sourceId === source.id && chapter === page.chapter)
+                const url = findChapter(newUrls.filter(({ sourceId }) => sourceId === source.id), page.chapter)
                 // the page of a locked chapter only shows a paywall
                 if (url && !isLocked(url)) {
                     return { action: 'TRACK_PROGRESS', url, source }

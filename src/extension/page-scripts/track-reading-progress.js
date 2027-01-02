@@ -8,7 +8,7 @@ function markRead (url) {
             action: 'MARK_READ',
             url
         }, (response) => {
-            if (response.action === 'MARK_READ_SUCCESS') {
+            if (response?.action === 'MARK_READ_SUCCESS') {
                 resolve(null)
             }
             else {
@@ -27,6 +27,7 @@ export function trackProgress (url, source) {
                     const hideFunction = showSuccessBadge(source.title, url.chapter)
                     hide = () => setTimeout(() => hideFunction(), 2500)
                 })
+                .catch((response) => console.warn('Manga-Scout is unable to mark this chapter as read.', response))
         })
 
         const pageView = sessionStorage.getItem(url.id)
@@ -76,7 +77,8 @@ export function trackProgress (url, source) {
 
 function showSuccessBadge (title, chapter) {
     const div = document.createElement('div')
-    const id = randomId()
+    // class names must not start with a digit
+    const id = `c_${randomId(5)}`
     div.innerHTML = `
         <style>
             .${id} {
@@ -99,8 +101,10 @@ function showSuccessBadge (title, chapter) {
                 font-size: 16px;
             }
         </style>
-        <p>Marked ${title} - Ch. ${chapter} as read.</p>
+        <p></p>
         `
+    // never part of the HTML, the title comes from a website
+    div.querySelector('p').textContent = `Marked ${title} - Ch. ${chapter} as read.`
 
     div.className = id
 

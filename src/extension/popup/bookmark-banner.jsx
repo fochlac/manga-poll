@@ -27,23 +27,36 @@ const Text = styled.span`
 
 const controller = chrome || browser
 
-function testBookmark () {
+function injectTest (tab) {
+    if (controller.scripting) {
+        controller.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ['./test-bookmark.js']
+        })
+    }
+    else if (controller.tabs?.executeScript) {
+        controller.tabs.executeScript(tab.id, {
+            file: './test-bookmark.js'
+        })
+    }
+}
+
+// Asks the content script of the active tab for its series
+function testBookmark (callback) {
     controller.tabs.query(
         { active: true, windowId: controller.windows.WINDOW_ID_CURRENT },
         ([tab]) => {
             // url is undefined on pages we have no access to (e.g. chrome:// pages)
             if (tab?.url && /^https?:\/\//.test(tab.url)) {
-                if (controller.scripting) {
-                    controller.scripting.executeScript({
-                        target: { tabId: tab.id },
-                        files: ['./test-bookmark.js']
-                    })
-                }
-                else if (controller.tabs?.executeScript) {
-                    controller.tabs.executeScript(tab.id, {
-                        file: './test-bookmark.js'
-                    })
-                }
+                controller.tabs.sendMessage(tab.id, { action: 'GET_SOURCE' }, (source) => {
+                    // the tab was opened before the extension was installed or updated
+                    if (controller.runtime.lastError) {
+                        injectTest(tab)
+                    }
+                    else if (source) {
+                        callback(source)
+                    }
+                })
             }
         }
     )
@@ -68,12 +81,14 @@ export function BookmarkBanner () {
             }
         }
         // must not return a promise, this would answer messages which are meant for the service worker
-        controller.runtime.onMessage.addListener((request) => {
+        const handleMessage = (request) => {
             if (request.id && request.title && request.url) {
                 showUntracked(request)
             }
-        })
-        testBookmark()
+        }
+        controller.runtime.onMessage.addListener(handleMessage)
+        testBookmark(showUntracked)
+        return () => controller.runtime.onMessage.removeListener(handleMessage)
     }, [])
 
     if (!source) return null

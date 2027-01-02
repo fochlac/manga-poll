@@ -67,6 +67,12 @@ export function createUrlId (url) {
     return `${url.host}--${url.sourceId}--${String(url.chapter ?? '').replace(/[\s()]*/g, '')}`
 }
 
+// for ids of chapters which aren't stored anymore
+export function normalizeUrlId (id) {
+    const [host, ...rest] = String(id).split('--')
+    return rest.length && isAsuraHost(host) ? ['asurascans.com', ...rest].join('--') : id
+}
+
 export function normalizeSource (source) {
     if (!source || source.type !== 'asura') {
         return source
@@ -131,6 +137,13 @@ export function extractMostFrequentValue (valueList) {
 
     return Object.keys(valueMap)
         .sort((v1, v2) => valueMap[v2] - valueMap[v1])[0]
+}
+
+// "Chapter 10.5", "chapter-10-5" and "12" -> "10.5", "10.5" and "12", the same format as the parsers of the server
+export function findChapterNumber (text) {
+    const number = /(\d+(?:[-_.]\d+)?)/
+    const match = /chapter[-_\s]*(\d+(?:[-_.]\d+)?)/i.exec(text || '') || number.exec(text || '')
+    return match?.[1].replace(/[-_]/, '.')
 }
 
 export function executeOnce (cb) {

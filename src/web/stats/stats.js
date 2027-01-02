@@ -1,4 +1,3 @@
-import 'regenerator-runtime/runtime.js'
 import { checkClickForDeleteClick } from './delete-dialog'
 import { checkClickForEditClick } from './edit-dialog'
 import { renderStats } from './render-stats'

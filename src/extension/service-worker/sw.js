@@ -1,5 +1,5 @@
-import 'regenerator-runtime/runtime.js'
 import { API } from '../../common/api'
+import { hasOpenPage } from '../../common/lock'
 import { createSync } from '../../common/sync'
 import { isLocked } from '../../common/utils'
 import { API_ADDRESS } from '../constants'
@@ -21,8 +21,10 @@ alarms.get(URLS_ALARM, (alarm) => {
 
 alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === URLS_ALARM) {
+        // an open popup might show chapters which aren't part of a refresh
+        const canPrune = async () => !await hasOpenPage()
         // the badge also changes without new data, if the lock of a chapter ends
-        sync.refresh({ prune: true }).catch(console.error).then(refreshBadge)
+        sync.refresh({ canPrune }).catch(console.error).then(refreshBadge)
     }
 })
 
@@ -35,22 +37,13 @@ async function refreshBadge () {
     action.setTitle({ title: count ? `${count} chapters available.` : 'No new chapters available.' })
 }
 
-// a story was added here, in the popup or by another client
-async function fetchMissingChapters () {
-    const [sources, { newUrls, oldUrls }] = await Promise.all([db.sources.read(), db.urls.read()])
-    const available = new Set([...newUrls, ...oldUrls].map(({ sourceId }) => sourceId))
-
-    if (sources.some(({ id }) => !available.has(id))) {
-        await sync.refresh()
-    }
-}
-
 db.onChange((keys) => {
     if (['hide', 'hidden', 'urls'].some((key) => keys.includes(key))) {
         refreshBadge()
     }
     if (keys.includes('sources')) {
-        fetchMissingChapters().catch(console.error)
+        // a story was added here, in the popup or by another client
+        sync.loadMissing().catch(console.error)
     }
     if (keys.includes('syncState')) {
         // the popup might be closed before it was able to send its changes, does nothing if it was faster
