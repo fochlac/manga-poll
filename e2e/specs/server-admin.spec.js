@@ -18,9 +18,12 @@ test('only the admin can edit and delete series', async ({ server, api, sites })
     const { lastModified } = await api.account()
     expect((await api.put(`/sources/${source.id}`, { title, url }, api.adminHeaders())).payload).toMatchObject({ id: source.id, title, url })
     expect((await api.chapters(source.id)).map(({ url }) => url)).toContain(moved.chapterUrl(2))
-    expect((await api.account()).lastModified).toBeGreaterThan(lastModified)
+    const changed = await api.account()
+    expect(changed.lastModified).toBeGreaterThan(lastModified)
 
     expect((await api.delete(`/sources/${source.id}`, api.adminHeaders())).body).toEqual({ valid: true, payload: source.id })
+    // otherwise clients keep the series
+    expect((await api.account()).lastModified).toBeGreaterThan(changed.lastModified)
     await server.restart()
     expect((await api.get('/sources')).payload).toEqual([])
     expect(await api.followed()).toEqual([])

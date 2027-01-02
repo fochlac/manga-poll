@@ -13,8 +13,8 @@ test('the feed contains all new chapters and some older ones, newest first', asy
             createChapter(b, 2, { age: 25 * DAY }),
             createChapter(a, 3, { age: 5 * DAY }),
             createChapter(b, 4, { age: 3 * DAY }),
-            createChapter(a, 100, { created: sameTime }),
             createChapter(a, 99, { created: sameTime }),
+            createChapter(a, 100, { created: sameTime }),
             locked,
             createChapter(c, 8)
         ],

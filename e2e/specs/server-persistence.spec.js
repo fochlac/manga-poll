@@ -70,7 +70,7 @@ test('the irregular data of older versions can be used', async ({ server, api, s
         ],
         accounts: [
             createAccount({ sources: ['healthy', 'reaper', 'stream', 'deleted', 'replaced'] }),
-            createAccount({ id: '1111111111', sources: undefined, hiddenChapters: undefined }),
+            { ...createAccount({ id: '1111111111' }), sources: undefined, hiddenChapters: undefined },
             createAccount({ id: '2222222222', sources: ['old'], hiddenChapters: undefined, lastSeen: undefined })
         ],
         duplicates: { replaced: old }

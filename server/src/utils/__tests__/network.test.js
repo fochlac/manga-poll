@@ -18,11 +18,10 @@ describe('isPublicUrl', () => {
 
 it('should not connect to a public name with an internal address', async () => {
     const onRequest = jest.fn((_req, res) => res.end())
-    const server = createServer(onRequest)
+    const server = createServer(onRequest).unref()
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
     jest.spyOn(dns, 'lookup').mockImplementation((_host, _options, callback) => process.nextTick(callback, null, '127.0.0.1', 4))
 
     await expect(fetch(`http://example.com:${server.address().port}/`, { agent: publicAgent })).rejects.toThrow('"example.com" is an internal address')
     expect(onRequest).not.toHaveBeenCalled()
-    await new Promise((resolve) => server.close(resolve))
 })
