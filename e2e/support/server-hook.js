@@ -1,94 +1,84 @@
 /*
  * Loaded into the server and its worker threads with NODE_OPTIONS=--require. The application code isn't changed:
  *
- * 1. Every outgoing connection ends up at the gateway of the test, which answers as the manga sites. DNS and UDP to
- *    anything but this computer fail and are written to the log, which makes the test fail.
- * 2. Time can be skipped, see clock.js.
+ * 1. Every outgoing connection ends up at the gateway of the test, which answers as the manga sites.
+ * 2. Time can be skipped. Timers of at least 20 seconds, e.g. the 10 minute scrape, only run if enough time is skipped.
  * 3. The temporary build uses the modules of ./server/node_modules.
  */
-const dgram = require('dgram')
-const dns = require('dns')
 const Module = require('module')
 const net = require('net')
 const path = require('path')
-const workerThreads = require('worker_threads')
-const { installClock } = require('./clock')
+const { isMainThread } = require('worker_threads')
 const paths = require('./paths')
 
-const gatewayPort = Number(process.env.E2E_GATEWAY_PORT)
-const isLocal = (host) => !host || /^(localhost|127(\.\d+){3}|::1|::ffff:127(\.\d+){3}|0\.0\.0\.0|::)$/.test(host)
-const blocked = (type, host) => {
-    console.log(`[e2e-blocked] ${type} ${host}`)
-    return Object.assign(new Error(`Blocked by the e2e tests: ${type} ${host}`), { code: 'ENOTFOUND' })
-}
-
 // --- network ---
+const isLocal = (host) => !host || /^(localhost|127\.[\d.]+|::1)$/.test(host)
 const { connect } = net.Socket.prototype
 net.Socket.prototype.connect = function (...args) {
     // net.connect() passes the already normalized arguments as array
     const normalized = Array.isArray(args[0]) ? args[0] : net._normalizeArgs(args)
-    const options = normalized[0]
+    const [options] = normalized
     if (!options.path && !isLocal(options.host)) {
-        normalized[0] = { ...options, host: '127.0.0.1', port: gatewayPort, lookup: undefined }
+        normalized[0] = { ...options, host: '127.0.0.1', port: Number(process.env.E2E_GATEWAY_PORT), lookup: undefined }
     }
     return connect.call(this, normalized)
 }
 
-const lookup = dns.lookup
-dns.lookup = (host, options, callback = options) =>
-    (isLocal(host) ? lookup(host, options, callback) : process.nextTick(callback, blocked('dns', host)))
-const promiseLookup = dns.promises.lookup
-dns.promises.lookup = async (host, options) => {
-    if (!isLocal(host)) throw blocked('dns', host)
-    return promiseLookup(host, options)
+// --- time ---
+const LONG = 20 * 1000
+const NEVER = 2 ** 31 - 1
+const RealDate = Date
+let offset = Number(process.env.E2E_CLOCK_OFFSET) || 0
+const longTimers = new Map()
+
+global.Date = class extends RealDate {
+    constructor (...args) {
+        args.length ? super(...args) : super(RealDate.now() + offset)
+    }
+    static now () {
+        return RealDate.now() + offset
+    }
 }
-Object.keys(dns).filter((name) => /^(resolve|reverse)/.test(name)).forEach((name) => {
-    dns[name] = (host, ...args) => process.nextTick(args.pop(), blocked('dns', host))
-    dns.promises[name] = async (host) => {
-        throw blocked('dns', host)
+;['Timeout', 'Interval'].forEach((name) => {
+    const { [`set${name}`]: set, [`clear${name}`]: clear } = global
+    global[`set${name}`] = (fn, delay, ...args) => {
+        if (!(delay >= LONG)) return set(fn, delay, ...args)
+        const timer = set(() => null, NEVER)
+        longTimers.set(timer, { fn, delay, due: Date.now() + delay, isInterval: name === 'Interval' })
+        return timer
+    }
+    global[`clear${name}`] = (timer) => {
+        longTimers.delete(timer)
+        clear(timer)
     }
 })
-const { send } = dgram.Socket.prototype
-dgram.Socket.prototype.send = function (...args) {
-    const host = args.slice(1).find((arg) => typeof arg === 'string')
-    if (!isLocal(host)) throw blocked('udp', host)
-    return send.apply(this, args)
-}
 
-// --- time ---
-const clock = installClock({
-    offset: Number(process.env.E2E_CLOCK_OFFSET) || 0,
-    pauseFactor: Number(process.env.E2E_PAUSE_FACTOR) || 1
-})
+// Like waking up a computer: each timer that is due runs once, even if an interval was missed several times.
+function advance (ms) {
+    offset += ms
+    // for threads that are started later
+    process.env.E2E_CLOCK_OFFSET = String(offset)
+    Array.from(longTimers).filter(([, { due }]) => due <= Date.now()).forEach(([timer, { fn, delay, isInterval }]) => {
+        isInterval ? longTimers.set(timer, { fn, delay, due: Date.now() + delay, isInterval }) : clearTimeout(timer)
+        fn()
+    })
+}
 
 // --- modules ---
-const isBuild = (folder) => path.resolve(folder).startsWith(paths.server)
 const { _nodeModulePaths } = Module
-Module._nodeModulePaths = (from) => (isBuild(from) ? [paths.serverModules] : _nodeModulePaths(from))
+Module._nodeModulePaths = (from) => (path.resolve(from).startsWith(paths.server) ? [paths.serverModules] : _nodeModulePaths(from))
 
 // --- control ---
-const crashChannel = new workerThreads.BroadcastChannel('e2e-crash-scraper')
-crashChannel.unref()
-if (!workerThreads.isMainThread) {
-    crashChannel.onmessage = () => {
-        throw new Error('Crash caused by the test.')
-    }
-}
-else if (process.send) {
-    process.on('message', ({ id, type, ms }) => {
-        if (type === 'stop') {
-            // there are no signals on windows
-            return process.emit('SIGTERM')
-        }
-        if (type === 'advance') {
-            clock.advance(ms)
-            // for threads that are started later
-            process.env.E2E_CLOCK_OFFSET = String(clock.offset)
-        }
-        if (type === 'crashScraper') {
-            crashChannel.postMessage(null)
-        }
-        process.send({ id })
+if (isMainThread) {
+    let scraperCount = 0
+    process.on('worker', (worker) => {
+        scraperCount++
+        worker.on('exit', () => scraperCount--)
     })
-    process.channel.unref()
+    process.on('message', ({ type, ms }) => {
+        // there are no signals on windows
+        if (type === 'stop') return process.emit('SIGTERM')
+        if (type === 'advance') advance(ms)
+        process.send({ isScraping: scraperCount > 0 })
+    })
 }

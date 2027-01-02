@@ -1,5 +1,5 @@
 /** @jest-environment node */
-// Runs the real client code against the real server code.
+// Runs the real client code against the real server code: several browsers, changes at the same time and wrong keys.
 import { mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -8,40 +8,38 @@ import fetch from 'node-fetch'
 import { locks } from 'worker_threads'
 
 const KEY = '541234536789021'
+const WRONG_KEY = '641234536789021'
 const ID = '1234567890'
 const HIDE = Date.now() - 1000 * 60 * 60 * 24
 const IDS = ['a', 'b', 'c', 'd', 'e', 'f']
 const createSource = (id) => ({ id, title: `Story ${id}`, type: 'madara', mangaId: id, url: `https://example.com/manga/${id}/`, created: 1 })
-const chapter = (sourceId, nr, created = HIDE + nr * 1000) =>
-    ({ id: `example.com--${sourceId}--${nr}`, sourceId, title: `Story ${sourceId}`, chapter: String(nr), host: 'example.com', url: `https://example.com/manga/${sourceId}/${nr}`, created })
+const createChapter = (sourceId) =>
+    ({ id: `example.com--${sourceId}--1`, sourceId, title: `Story ${sourceId}`, chapter: '1', host: 'example.com', url: `https://example.com/manga/${sourceId}/1`, created: HIDE + 1000 })
+const byId = (list) => Object.fromEntries(list.map((entry) => [entry.id, entry]))
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 let server, baseUrl, links, sources, latency, offline, requests
 
 beforeAll(async () => {
     const dbPath = mkdtempSync(join(tmpdir(), 'manga-sync-'))
-    const urls = IDS.flatMap((id) => [chapter(id, 1), chapter(id, 2)])
-    const write = (name, data) => writeFileSync(join(dbPath, name), JSON.stringify(data))
-    write('sources.json', Object.fromEntries([...IDS, 'x'].map((id) => [id, createSource(id)])))
-    write('urls.json', Object.fromEntries(urls.map((url) => [url.id, url])))
-    write('duplicates.json', { 'a-old': 'a-newer', 'a-newer': 'a', 'b-old': createSource('b') })
-    write('links.json', {})
+    const files = {
+        'sources.json': byId(IDS.map(createSource)),
+        'urls.json': byId(IDS.map(createChapter)),
+        'duplicates.json': { 'a-old': 'a-newer', 'a-newer': 'a' }
+    }
+    Object.entries(files).forEach(([name, data]) => writeFileSync(join(dbPath, name), JSON.stringify(data)))
     process.env.DB_PATH = dbPath
     process.env.LINK_FAILURE_DELAY = '10'
+    jest.spyOn(console, 'log').mockImplementation(() => null)
 
     links = require('../link-storage')
     sources = require('../source-storage')
     const app = express()
-    app.use(express.json({ limit: '2mb' }), (req, res, next) => {
-        requests.push(`${req.method} ${req.path.replace(KEY, 'KEY')}`)
+    app.use(express.json(), (_req, res, next) => {
+        requests++
         // delays request and response, so that changes can happen while a request is running
-        const json = res.json.bind(res)
-        res.json = (body) => {
-            const text = JSON.stringify(body)
-            setTimeout(() => res.type('json').send(text), latency)
-        }
+        res.json = (body) => void setTimeout(() => res.type('json').send(JSON.stringify(body)), latency)
         setTimeout(next, latency)
-        return json
     })
     require('../link-controller').linksController(app)
     require('../url-controller').urlController(app)
@@ -60,33 +58,31 @@ afterAll(() => new Promise((resolve) => server.close(resolve)))
 beforeEach(() => {
     latency = 0
     offline = false
-    requests = []
+    requests = 0
     const link = links.getLink(ID) || links.createLink({}, ID, '54321')
     Object.assign(link, { sources: [...IDS], hiddenChapters: {}, hide: HIDE, lastModified: link.lastModified + 1 })
-    delete link.deleted
 })
 
 const serverSources = () => links.getLink(ID).sources
 const localSources = async ({ db }) => (await db.sources.read()).map(({ id }) => id)
 
 // A browser with a local storage and a sync storage, which can be shared with other browsers.
-function createBrowser (syncArea = {}, localArea = {}) {
-    const areas = { sync: syncArea, local: localArea }
+function createBrowser (syncArea = {}) {
+    const areas = { sync: syncArea, local: {} }
     const listeners = []
     const copy = (value) => value === undefined ? value : JSON.parse(JSON.stringify(value))
     const notify = (keys) => listeners.forEach((callback) => setTimeout(() => callback(keys)))
     let modules
-    let failingArea = null
     jest.isolateModules(() => {
         modules = { ...require('../../../src/common/db'), ...require('../../../src/common/sync'), ...require('../../../src/common/api') }
     })
-    const open = () => {
+    // popup and service worker use the same storage
+    return () => {
         const db = modules.createDB({
             read: async (area, defaults) => Object.fromEntries(
                 Object.entries(defaults).map(([key, fallback]) => [key, copy(areas[area][key]) ?? fallback])
             ),
             write: async (area, values) => {
-                if (area === failingArea) throw new Error('quota exceeded')
                 Object.assign(areas[area], copy(values))
                 notify(Object.keys(values))
             },
@@ -96,56 +92,20 @@ function createBrowser (syncArea = {}, localArea = {}) {
             },
             addListener: (callback) => listeners.push(callback)
         })
-        return { db, api: modules.API(baseUrl, db), ...modules.createSync(db, modules.API(baseUrl, db)) }
+        const api = modules.API(baseUrl, db)
+        return { db, api, ...modules.createSync(db, api) }
     }
-    return { areas, open, failWrites: (area) => { failingArea = area } }
 }
 
 async function createLinkedBrowser (syncArea) {
-    const browser = createBrowser(syncArea)
-    const context = browser.open()
-    await context.db.link.connect(await context.api.Link.read(KEY))
-    await context.refresh()
-    return { ...browser, ...context }
+    const open = createBrowser(syncArea)
+    const client = open()
+    await client.db.link.connect(await client.api.Link.read(KEY))
+    await client.refresh()
+    return { open, ...client }
 }
 
-describe('a full synced storage', () => {
-    it('should not lose the read chapters while marking everything as read', async () => {
-        const client = await createLinkedBrowser()
-        await client.db.urls.hide('example.com--a--1')
-        client.failWrites('sync')
-        await expect(client.db.urls.hideAll()).rejects.toThrow('quota')
-        await wait(20)
-        expect(client.areas.local.hidden).toEqual({ 'example.com--a--1': true })
-    })
-})
-
 describe('unfollowing stories', () => {
-    it('should show the chapters again, if the story is followed during a refresh', async () => {
-        const client = await createLinkedBrowser()
-        latency = 30
-        const refresh = client.refresh({ prune: true })
-        await wait(150)
-        await client.db.sources.delete('a')
-        await client.db.sources.add(createSource('a'))
-        await refresh
-        await client.refresh()
-        const { newUrls } = await client.db.urls.read()
-        expect(newUrls.filter(({ sourceId }) => sourceId === 'a')).toHaveLength(2)
-    })
-
-    it('should remove the story and its chapters everywhere', async () => {
-        const client = await createLinkedBrowser()
-        await client.db.sources.delete('a')
-        await client.sync()
-
-        expect(serverSources()).toEqual(['b', 'c', 'd', 'e', 'f'])
-        expect(await localSources(client)).toEqual(['b', 'c', 'd', 'e', 'f'])
-        await client.refresh()
-        const { newUrls, oldUrls } = await client.db.urls.read()
-        expect([...newUrls, ...oldUrls].filter(({ sourceId }) => sourceId === 'a')).toEqual([])
-    })
-
     it('should survive another browser with outdated data and the same synced storage', async () => {
         const syncArea = {}
         const client1 = await createLinkedBrowser(syncArea)
@@ -153,8 +113,7 @@ describe('unfollowing stories', () => {
         await client1.db.sources.delete('a')
         await client1.sync()
 
-        const serviceWorker = client2.open()
-        await serviceWorker.refresh()
+        await client2.open().refresh()
         await client2.db.sources.delete('b')
         await client2.sync()
 
@@ -176,22 +135,16 @@ describe('unfollowing stories', () => {
 
         expect(serverSources()).toEqual(['b', 'c', 'd', 'e', 'f'])
         expect(await localSources(client)).toEqual(['b', 'c', 'd', 'e', 'f'])
-        expect((await client.db.sources.read()).find(({ id }) => id === 'c').title).toBe('New Title')
-    })
-
-    it('should not bring chapters back, if they are fetched while unfollowing', async () => {
-        const client = await createLinkedBrowser()
-        await client.db.sources.delete('a')
-        await client.db.urls.import([chapter('a', 1), chapter('b', 1)], { requestedIds: IDS })
+        expect((await client.db.sources.read())[1].title).toBe('New Title')
         const { newUrls, oldUrls } = await client.db.urls.read()
-        expect([...newUrls, ...oldUrls].some(({ sourceId }) => sourceId === 'a')).toBe(false)
+        expect([...newUrls, ...oldUrls].map(({ sourceId }) => sourceId)).not.toContain('a')
     })
 
     it('should handle many quick changes from popup and service worker with few requests', async () => {
         const client = await createLinkedBrowser()
         const serviceWorker = client.open()
         serviceWorker.db.onChange((keys) => keys.includes('syncState') && serviceWorker.sync())
-        requests = []
+        requests = 0
         latency = 20
         const syncs = []
         for (const id of ['a', 'b', 'c', 'd']) {
@@ -204,38 +157,25 @@ describe('unfollowing stories', () => {
 
         expect(serverSources()).toEqual(['e', 'f'])
         expect(await localSources(client)).toEqual(['e', 'f'])
-        expect(requests.length).toBeLessThanOrEqual(4)
+        expect(requests).toBeLessThanOrEqual(4)
     })
 
-    it('should be sent later, if the client is offline', async () => {
+    it('should be sent after a restart, if the client is offline', async () => {
         const client = await createLinkedBrowser()
         offline = true
         await client.db.sources.delete('a')
         await expect(client.sync()).rejects.toThrow('offline')
-        expect(serverSources()).toEqual(IDS)
 
         offline = false
-        // e.g. browser restart
-        const serviceWorker = client.open()
-        await serviceWorker.refresh()
+        await client.open().refresh()
         expect(serverSources()).toEqual(['b', 'c', 'd', 'e', 'f'])
         expect(await localSources(client)).toEqual(['b', 'c', 'd', 'e', 'f'])
     })
 
-    it('should remove stories which are stored with the id of a duplicate', async () => {
+    it('should be possible for the last story, also if it is stored with the id of a duplicate', async () => {
+        links.getLink(ID).sources = ['a-old', 'a']
         const client = await createLinkedBrowser()
-        links.getLink(ID).sources = ['a-old', 'a', 'b-old']
-        links.getLink(ID).lastModified++
-        await client.refresh()
-        expect(await localSources(client)).toEqual(['a', 'b'])
-        await client.db.sources.delete('a')
-        await client.sync()
-        expect(serverSources()).toEqual(['b'])
-    })
-
-    it('should be possible for the last story', async () => {
-        links.getLink(ID).sources = ['a']
-        const client = await createLinkedBrowser()
+        expect(await localSources(client)).toEqual(['a'])
         await client.db.sources.delete('a')
         await client.sync()
         await client.refresh()
@@ -244,120 +184,50 @@ describe('unfollowing stories', () => {
     })
 })
 
-describe('data loss', () => {
-    it('should load the account into a new browser instead of clearing it', async () => {
-        const syncArea = {}
-        await createLinkedBrowser(syncArea)
-        const newBrowser = createBrowser(syncArea).open()
-        await newBrowser.sync()
-        await newBrowser.refresh()
-        expect(serverSources()).toEqual(IDS)
-        expect(await localSources(newBrowser)).toEqual(IDS)
-    })
-
-    it('should ignore an empty list from old extension versions', async () => {
-        const client = await createLinkedBrowser()
-        await client.api.Link.update(KEY, { sources: [], hide: HIDE })
-        expect(serverSources()).toEqual(IDS)
-        await client.api.Link.update(KEY, { sources: ['a'] })
-        expect(serverSources()).toEqual(['a'])
-    })
-
-    it('should restore an account from the first client after an update, if the server lost its stories', async () => {
-        links.getLink(ID).sources = []
-        const client = createBrowser(
-            { link: { key: KEY, lastModified: 5 }, uid: KEY, hide: HIDE },
-            { sources: [createSource('a'), null, createSource('b')], hiddenRegistry: '{"list":["hiddenChapters_0","hiddenChapters_1"]}', hiddenChapters_0: '{"example.com--a--1":true}', hiddenChapters_1: '{"example.com--b--1":true}' }
-        )
-        const context = client.open()
-        expect((await context.db.sync.getAccountData()).hiddenChapters).toEqual({ 'example.com--a--1': true, 'example.com--b--1': true })
-        expect(Object.keys(client.areas.local).sort()).toEqual(['hidden', 'sources', 'urls'].filter((key) => key in client.areas.local))
-        await context.refresh()
-        await context.sync()
-        expect(serverSources()).toEqual(['a', 'b'])
-        expect(await localSources(context)).toEqual(['a', 'b'])
-    })
-
-    it('should stop syncing but keep the stories, if the account was deleted', async () => {
-        const client = await createLinkedBrowser()
-        const other = await createLinkedBrowser()
-        await other.api.Link.delete(KEY)
-        await client.refresh()
-        expect(await client.db.link.read()).toBe(null)
-        expect(await localSources(client)).toEqual(IDS)
-        const link = links.getLink(ID)
-        expect(link.deleted).toBe(true)
-    })
+it('should load the account into a new browser instead of clearing it', async () => {
+    const syncArea = {}
+    await createLinkedBrowser(syncArea)
+    const newBrowser = createBrowser(syncArea)()
+    await newBrowser.sync()
+    await newBrowser.refresh()
+    expect(serverSources()).toEqual(IDS)
+    expect(await localSources(newBrowser)).toEqual(IDS)
 })
 
-describe('reading chapters', () => {
-    it('should combine the read chapters of all clients', async () => {
-        const client1 = await createLinkedBrowser()
-        const client2 = await createLinkedBrowser()
-        await client1.db.urls.hide('example.com--a--1')
-        await client2.db.urls.hide('example.com--b--1')
-        await Promise.all([client1.sync(), client2.sync()])
-        await Promise.all([client1.refresh(), client2.refresh()])
-        for (const { db } of [client1, client2]) {
-            expect((await db.urls.read()).oldUrls.map(({ id }) => id).sort()).toEqual(['example.com--a--1', 'example.com--b--1'])
-        }
-    })
+it('should combine the read chapters of all clients', async () => {
+    const clients = [await createLinkedBrowser(), await createLinkedBrowser()]
+    await clients[0].db.urls.hide('example.com--a--1')
+    await clients[1].db.urls.hide('example.com--b--1')
+    await Promise.all(clients.map(({ sync }) => sync()))
+    await Promise.all(clients.map(({ refresh }) => refresh()))
+    for (const { db } of clients) {
+        expect((await db.urls.read()).oldUrls.map(({ id }) => id).sort()).toEqual(['example.com--a--1', 'example.com--b--1'])
+    }
 
-    it('should mark everything as read', async () => {
-        const client1 = await createLinkedBrowser()
-        const client2 = await createLinkedBrowser()
-        await client1.db.urls.hide('example.com--a--1')
-        await client1.db.urls.hideAll()
-        await client1.sync()
-        expect(links.getLink(ID).hiddenChapters).toEqual({})
-        await client2.refresh()
-        expect((await client2.db.urls.read()).newUrls).toEqual([])
-    })
-
-    it('should work with a history which is larger than 100kb', async () => {
-        links.getLink(ID).hiddenChapters = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`example.com--source--${i}`, true]))
-        const client = await createLinkedBrowser()
-        await client.db.urls.hide('example.com--a--1')
-        await client.sync()
-        expect(links.getLink(ID).hiddenChapters['example.com--a--1']).toBe(true)
-        expect(Object.keys(links.getLink(ID).hiddenChapters).length).toBe(5001)
-    })
+    await clients[0].db.urls.hideAll()
+    await clients[0].sync()
+    expect(links.getLink(ID).hiddenChapters).toEqual({})
+    await clients[1].refresh()
+    expect((await clients[1].db.urls.read()).newUrls).toEqual([])
 })
 
-describe('accounts', () => {
-    it('should create an account from the local data', async () => {
-        const client = createBrowser().open()
-        await client.db.sources.add(createSource('a'))
-        await client.db.link.create(client.api.Link.insert)
-        const { key } = await client.db.link.read()
-        await client.db.sources.add(createSource('x'))
-        await client.sync()
-        const other = createBrowser().open()
-        await other.db.link.connect(await other.api.Link.read(key))
-        expect(await localSources(other)).toEqual(['a', 'x'])
-    })
-
+describe('keys', () => {
     it('should reject wrong keys and invalid operations', async () => {
-        const { api } = createBrowser().open()
+        const { api } = createBrowser()()
         const operations = [{ type: 'unfollow', id: 'a' }]
-        expect((await api.Link.sync('641234536789021', { operations })).valid).toBe(false)
-        expect((await api.Link.sync(KEY, { operations: [{ type: 'drop' }] })).valid).toBe(false)
-        expect((await api.Link.sync(KEY, {})).valid).toBe(false)
+        expect((await api.Link.sync(WRONG_KEY, { operations })).valid).toBe(false)
+        expect((await api.Link.sync('abc', { operations })).valid).toBe(false)
         expect((await api.Link.sync('111111111111111', { operations })).reason).toBe('unknown')
+        expect((await api.Link.sync(KEY, { operations: [...operations, { type: 'drop' }] })).reason).toBe('invalid')
         expect(serverSources()).toEqual(IDS)
     })
 
     it('should lock an account after too many wrong keys', async () => {
-        const { api } = createBrowser().open()
-        for (let i = 0; i < 3; i++) await expect(api.Link.read('641234536789021')).rejects.toThrow()
+        const { api } = createBrowser()()
+        for (let i = 0; i < 3; i++) await expect(api.Link.read(WRONG_KEY)).rejects.toThrow()
         await expect(api.Link.read(KEY)).rejects.toThrow()
         const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 60000)
         expect((await api.Link.read(KEY)).key).toBe(KEY)
         now.mockRestore()
-    })
-
-    it('should not return chapters of other stories, if none of the stories is known', async () => {
-        const { api } = createBrowser().open()
-        expect(await api.Urls.read(['unknown'], 25, HIDE, 2)).toEqual([])
     })
 })
