@@ -135,6 +135,8 @@ test('all series of a large account can be reached', async ({ server, browser1 }
     await expect(popup.page.getByText('Large 200', { exact: true })).toBeInViewport()
     await popup.openDetails('Large 200')
     await expect.poll(popup.detailChapters).toEqual(['Ch. 2', 'Ch. 1'])
+    await popup.closeDetails()
+    await expect(popup.page.getByText('Large 200', { exact: true })).toBeInViewport()
 })
 
 test('B4: all chapters stay in the details while the extension refreshes', async ({ server, api, sites, browser1 }) => {
@@ -185,8 +187,6 @@ test.describe('covers', () => {
     test('B5: are shown in the extension', async ({ server, api, sites, browser1 }) => {
         const popup = await openDetails(server, api, sites, browser1)
         await expect.poll(popup.detailChapters).toEqual(['Ch. 1'])
-        // B5: the address /images/... is relative to the server
-        test.fail()
         await expect.poll(() => hasCover(popup), { timeout: 2000 }).toBe(true)
     })
 })
@@ -199,7 +199,5 @@ test('B24: "Last Update" also works if a series has no chapters', async ({ serve
     await popup.sortBy('Last Update')
     await popup.search('knight')
     await expect.poll(popup.cards).toHaveLength(2)
-    // B24: MangaList.jsx compares with NaN, so the order depends on the position of the series without chapters
-    test.fail()
     expect(await popup.cards()).toEqual(['Gamma Knight', 'Alpha Knight'])
 })

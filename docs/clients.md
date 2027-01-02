@@ -24,13 +24,13 @@ The UI uses Preact 10 and styled-components (through the alias `react` → `prea
 
 | Output in `dist/` | Entry point | Runs in |
 | --- | --- | --- |
-| `extension_*/popup.js` | `src/extension/popup.js` | Popup |
+| `extension_*/popup.js`, `qrcode.js` | `src/extension/popup.js` | Popup (`qrcode.js` lazy-loaded when Settings shows a linked account) |
 | `extension_*/sw.js` | `src/extension/service-worker/sw.js` | Chrome: service worker (manifest v3). Firefox: persistent background page (manifest v2) |
 | `extension_*/content-script.js` | `src/extension/content-script.js` | Top frame of every http(s) page |
 | `extension_*/test-bookmark.js` | `src/extension/test-bookmark.js` | Injected into the active tab when the popup opens |
-| `web/index.js` | `src/web/index.js` | Web app |
-| `web/sw.js` | `src/web/sw/sw.js` | Service worker of the web app |
-| `web/stats.js` | `src/web/stats/stats.js` | Admin page |
+| `web/index.<hash>.js`, `qrcode.<hash>.js` | `src/web/index.js` | Web app (`index.html` generated with the hashed filename; `qrcode` chunk lazy-loaded) |
+| `web/sw.js` | `src/web/sw/sw.js` | Service worker of the web app (fixed path) |
+| `web/stats.js` | `src/web/stats/stats.js` | Admin page (`stats.html`, fixed path) |
 
 `extension_*` stands for `extension_chrome` and `extension_firefox`. Both are built from the same sources; only the manifest differs.
 
@@ -38,39 +38,42 @@ The UI uses Preact 10 and styled-components (through the alias `react` → `prea
 
 | | Extension | Web app |
 | --- | --- | --- |
-| Storage adapter | `src/extension/storage.js`: `chrome.storage.sync` and `.local` | `src/web/storage.js`: localForage (IndexedDB); ignores the namespace |
+| Storage adapter | `src/extension/storage.js`: `chrome.storage.sync` and `.local` | `src/web/storage.js`: native IndexedDB wrapper (`src/web/utils/localforage.js`, aliased as `localforage`, same `localforage`/`keyvaluepairs` store); ignores the namespace |
 | Change events | `chrome.storage.onChanged`. Chrome only reports keys whose value changed | Every written key is reported, changed or not. Own context directly, other tabs through the `BroadcastChannel` `manga-scout-storage` |
 | API address | `src/extension/constants.js`, hard-coded to the live server | `''` (same origin) |
-| Background work | Alarm every 5 minutes, badge, messages | Only on push messages, which the server doesn't send |
+| Background work | Alarm every 5 minutes, badge, messages | Static asset caching in `web/sw.js` |
 | Props | `small`, `isExtension` | none |
-| Settings | No notification toggle | Notification toggle |
 | Reading progress | Content script | None |
 
 ### Build configs
 
 | Command | Config | Result |
 | --- | --- | --- |
-| `npm run build` | `webpack.config.prod.js` | All bundles, minified |
-| `npm run build:package` | `webpack.config.package.js` | All bundles in webpack mode `development`, no source maps, **not minified**. This is what gets released |
-| `npm run watch` | `webpack.config.js` | Development, inline source maps |
+| `npm run build` | `webpack.config.prod.js` | All bundles (`web`, `chrome`, `firefox`), minified production mode, no `eval`, no source maps |
+| `npm run build:package` | `webpack.config.package.js` | Same minified production build for release packages (Chrome, Firefox and web) |
+| `npm run watch` | `webpack.config.js` | Multi-compiler development build with inline source maps |
 | `npm run package` | `build:package` + `zip-files.js` | Also writes `dist/extension_chrome.zip`, `extension_firefox.zip` and `extension_firefox_source.zip` |
-| `npm run test:package` | `webpack.config.ff.js`, `compare-source.js` | Rebuilds Firefox from its source package and compares the files. Broken, see [B7](#bugs) |
+| `npm run test:package` | `webpack.config.ff.js`, `compare-source.js` | Rebuilds Firefox from `dist/extension_firefox_source` and compares every output file (fixed, [B7](#bugs)) |
 
-- The build scripts start with `rm -rf`, so they need a POSIX shell.
-- `__SWVERSION__` is the build time. It is the cache name of the web service worker, so each build gives a new `web/sw.js`. `API_BASE_URL` is defined but never used.
-- Babel targets `> 0.25%, not dead`, so async functions become regenerator code.
+- `webpack.config.js` exports three separate webpack configs (`web`, `chrome`, `firefox`, sharing `webpack.config.ff.js`). Build scripts clean `./dist` with Node's `fs.rmSync`, so they work cross-platform.
+- `__SWVERSION__` (build timestamp `version_<ms>`) and `__PRECACHE_URLS__` (emitted by `WebAssetsPlugin`) are only injected into `web/sw.js`. Extension builds contain no build timestamp so Firefox source builds are deterministic.
+- `WebAssetsPlugin` generates `dist/web/index.html` pointing to `/index.<hash>.js` and `/index.css` while keeping `/sw.js`, `/stats.html` and `/stats.js` at fixed addresses.
+- Babel targets `chrome >= 99, firefox >= 102, safari >= 15.4`, so async/await and modern syntax compile natively. `src/web/index.js` and `src/web/sw/sw.js` no longer import `regenerator-runtime`.
+- `polished` is replaced with precomputed CSS variables in `src/web/utils/theme.js`; `localforage` is aliased in `web` to `src/web/utils/localforage.js`; `@wojtekmaj/react-qr-svg` is dynamically imported into a separate `qrcode` chunk; unused packages and Node polyfill fallbacks were removed.
 
-Sizes measured on 2027-01-02:
+Sizes measured on 2027-01-02 (`build` and `build:package` produce identical minified outputs):
 
-| Bundle | `build` | gzip | `build:package` |
-| --- | --- | --- | --- |
-| `popup.js` | 212 kB | 69 kB | 768 kB |
-| `content-script.js` | 19 kB | 5 kB | 50 kB |
-| extension `sw.js` | 23 kB | 8 kB | 72 kB |
-| `web/index.js` | 277 kB | 85 kB | 1005 kB |
-| `web/sw.js` | 115 kB | 32 kB | 462 kB |
-
-The popup also contains `firebase/app`, because the store imports `src/web/utils/sw.js`.
+| Bundle | Raw | gzip |
+| --- | --- | --- |
+| `extension_*/popup.js` | 152 kB | 50 kB |
+| `extension_*/qrcode.js` (lazy) | 22 kB | 8 kB |
+| `extension_*/content-script.js` | 19 kB | 5 kB |
+| `extension_*/sw.js` | 19 kB | 7 kB |
+| `extension_*/test-bookmark.js` | 11 kB | 3 kB |
+| `web/index.<hash>.js` | 145 kB | 48 kB |
+| `web/qrcode.<hash>.js` (lazy) | 22 kB | 8 kB |
+| `web/sw.js` | 1.3 kB | 0.6 kB |
+| `web/stats.js` | 18 kB | 5 kB |
 
 ### Release
 
@@ -365,41 +368,49 @@ Both clients render `Theme` and, inside `Cover`: `Header`, `LinkDetector`, `TabB
 
 Settings and legal disclosure are overlays in `route.overlay` without a path. `?impressum` opens the legal disclosure. Browser back closes an overlay, because the event replaces `route`. The popup also changes its path: after a reload of `popup.html` in a tab the address `/feed` doesn't exist.
 
+`Router` splits `RouteView` (subscribes only to `route.key`) and `OverlayView` (subscribes only to `route.overlay || null`), so opening/closing overlays does not re-render the active view and tab navigation does not double-render.
+
 ### What the user can do
 
 | Place | Actions |
 | --- | --- |
 | Header | Logo: feed. Gear: open or close the settings |
-| `LinkDetector` bar | Connect to the key from `?link=` or from the extension; close the bar. Only without a linked account |
+| `LinkDetector` bar | Connect to the key from `?link=` or from the extension (polls `sessionStorage` briefly for late writes); close the bar. Only without a linked account |
 | `BookmarkBanner` (popup) | Follow the series of the active tab, retry after an error |
 | Tab bar | Feed, with the number of unlocked new chapters; Stories |
-| Feed, "New Chapters" | One row per series with its oldest new chapter. `+N` (the number of all its new chapters) opens the others. Link: open and mark as read. Eye: mark as read. "Hide all". Countdown: refresh now |
-| Feed, "Old Chapters" | Open a chapter. "Top ↑" after scrolling. Loads 100 more at the end |
-| Stories | Filter by title, sort by title or last update, cards or rows. Cards: open the details, the series, the oldest new chapter or the latest two; mark as read. Rows: open details or series, **unfollow without a question** |
-| Details (`DetailView` in a `Dialog`) | Cover, description, all chapters, open and mark as read, unfollow |
-| Settings | Dark mode, notifications (web), link number with QR code, connect, generate, remove linking, reset, delete, supported pages. Warns if `?link=` has another key than the linked account |
+| Feed, "New Chapters" | One row per series with its oldest new chapter. `+N` (the number of all its new chapters) opens the others. Link: open and mark as read. Eye: mark as read. "Hide all". Countdown (1 s timer): refresh now |
+| Feed, "Old Chapters" | Windowed list (`hooks/use-virtual-list.js`). Open a chapter. "Top ↑" after scrolling. Loads 100 more at the end |
+| Stories | Filter by title (in `MangaList`), sort by title or last update, windowed cards or rows. Cards: open the details, the series, the oldest new chapter or the latest two; mark as read. Rows: open details or series, **unfollow without a question** |
+| Details (`DetailView` in a `Dialog`) | Cover (resolved against `API_ADDRESS` in the extension), description, all chapters (windowed above 60 rows), open and mark as read (row stays visible), unfollow |
+| Settings | Dark mode (controlled switch), link number with lazy-loaded QR code, connect, generate (shows error on failure), remove linking, reset, delete, supported pages (retries if previously failed). Warns if `?link=` has another key than the linked account |
 | Footer | Legal disclosure |
 
-- Chapter links in cards don't mark a chapter as read, links in rows do.
+- Chapter links in cards don't mark a chapter as read; links on new chapters in feed/detail rows do. Clicking already-read chapters does not re-mark or animate them.
+- `ChapterRow`, `ChapterRowSimple`, `MangaCard` and `MangaRow` are memoized with stable callbacks; `MangaList` preserves per-source chapter array identities and keeps its scroll position when `DetailView` closes.
+- Windowed containers use measured row heights, rAF-throttled scroll handling and `overflow-anchor: none` to avoid scroll jumping.
 - The feed has no text for "nothing here". The refresh countdown is only shown if there are new chapters.
 - Gear, close buttons of overlays and the `LinkDetector` react to `mousedown`, not `click`.
 - Overlays slide out for 0.2 s (`OVERLAY_HIDE_TIMEOUT`) before they are removed.
 
 ### Locked chapters
 
-`isLocked` compares `lockedUntil` with the clock. `useLock` renders the component every 30 s until the lock ends. `LockInfo` shows the lock and the remaining time. Opening a locked chapter doesn't mark it as read; the eye does.
+`isLocked` compares `lockedUntil` with the clock. `useLock` shares a single 30 s timer across all mounted locked rows until no locks remain. `LockInfo` shows the lock and the remaining time and is only mounted when `lockedUntil > 0`. Opening a locked chapter doesn't mark it as read; the eye does.
 
 ### Themes
 
-`constants/themes.js` has six base colors per theme. `utils/theme.js` derives the CSS variables from them. `Theme` writes them to `:root`. `settings.dark` chooses the theme; the setting of the operating system is ignored. Until the store is loaded, the light theme is used.
+`constants/themes.js` has six base colors per theme. `utils/theme.js` returns precomputed CSS variables for light and dark themes. `Theme` writes them to `:root`. `settings.dark` chooses the theme; the setting of the operating system is ignored. Until the store is loaded, the light theme is used.
 
 ## Service worker of the web app
 
-- Every page load registers `/sw.js`. It activates at once (`skipWaiting`), but doesn't claim open pages: the first visit runs without it.
-- **Cache first**: each GET request is answered from the cache `version_<build time>`, otherwise from the network and then stored. This includes HTML, scripts, cover images and other hosts.
-- Not handled: URLs containing `localhost` or `/api/`, other methods, other protocols.
-- After a deployment the first load still shows the old version. The browser then installs the new worker, whose cache is empty.
-- A push message of the type `UPDATE_CHAPTER` refreshes and shows a notification if no window has the focus. The server currently sends none.
+- Every page load registers `/sw.js` with `{ updateViaCache: 'none' }`.
+- **Install precaching**: on `install`, the worker fetches and caches the app shell (`/`, `/index.css`, hashed `index.<hash>.js` and `qrcode.<hash>.js`, header icon, Montserrat fonts) using `cache: 'reload'` and checks `res.ok`, then calls `skipWaiting()`.
+- **Activate cleanup**: on `activate`, all caches other than the current `version_<build time>` are deleted (B19), and `clients.claim()` takes control.
+- **Fetch strategy (cache first)**:
+  - Ignored: `localhost`, `/api/*`, `/sw.js`, `/stats` and `/stats.*`, non-GET methods, non-http(s) protocols.
+  - Same-origin navigation requests (`mode === 'navigate'`) are served from cached `'/'` (falling back to network and storing `'/'` when `res.ok`), so offline start works even at addresses never loaded before (e.g. `/stories`).
+  - Other GET requests are answered from cache or fetched from network and cached only when `res.ok` (B6).
+- `static/web/index.css` declares `font-display: swap` on all Montserrat `@font-face` rules to eliminate FOIT.
+- After a deployment, the browser checks `/sw.js`, installs and precaches the new version in the background, deletes the old cache, and serves the new release on the next load at the latest.
 
 `static/web/site.webmanifest` makes the app installable.
 
@@ -446,11 +457,11 @@ Hints from reading the code, not tried with a real browser.
 | --- | --- | --- | --- |
 | B1 | `src/extension/content-script.js:43` | **Account key leak.** The check is `location.href.includes('manga.fochlac.com')`, not the host. Any page whose URL contains that text, for example `https://example.com/?manga.fochlac.com`, gets the account key in its `sessionStorage`. The key allows reading, changing and deleting the account | Verified |
 | B2 | `src/web/components/molecules/NotificationsToggle.jsx:39` | The toggle calls `setNotifications()` without a value, so it always unsubscribes. Notifications can't be enabled | Verified |
-| B3 | `src/web/components/molecules/ChapterRow.jsx:67-78` | Clicking an old chapter, or a chapter in the details, starts the "remove" animation. The row isn't removed, `hide` is never reset, and the chapter stays invisible until the view is opened again | Run |
+| B3 | `src/web/components/molecules/ChapterRow.jsx` | Clicking an old chapter, or a chapter in the details, started the "remove" animation and left the row invisible | Fixed |
 | B4 | `src/extension/service-worker/sw.js:25` | The alarm refreshes with `prune`, also while the popup is open. The chapters loaded for the open details disappear (44 → 4 rows in the test) and aren't loaded again | Run |
-| B5 | `src/web/components/molecules/DetailView.jsx:134`, `server/src/utils/images.ts` | The server stores covers as `/images/…`. The popup resolves this to its own origin, so covers never load in the extension | Verified |
-| B6 | `src/web/sw/sw.js:111-113` | Responses are cached without checking the status. An error page for `index.js` is kept until the next deployment | Verified |
-| B7 | `webpack.config.ff.js:29`, `zip-files.js:61-65` | The Firefox source package can't be built: the config points to `src/extension/popup/popup.js`, which doesn't exist, and the package lacks `src/web` | Run (config) |
+| B5 | `src/web/components/molecules/DetailView.jsx` | Relative `/images/…` covers now resolve against `API_ADDRESS` in the extension popup | Fixed |
+| B6 | `src/web/sw/sw.js` | Responses are only cached when `res.ok` (both during precaching and fetch) | Fixed |
+| B7 | `webpack.config.ff.js`, `zip-files.js`, `compare-source.js` | Firefox source package now includes `src/web`, fixes the popup entry, removes `Date.now()` from extension builds, and rebuilds identically | Fixed |
 | B8 | `src/extension/page-scripts/test-fanfox.js:6` | The expression accepts one digit after the zeros: chapters from 10 on are never tracked. For 1–9 the server must have stored the number without zeros and volume | Run |
 | B9 | `src/extension/page-scripts/extract-source.js:29-34` | Type `leviathan` has no parser on the server. Following on leviatanscans.com and immortalupdates.com always fails | Verified |
 | B10 | `test-mangastream.js:22`, `test-reaper.js:4`, `test-mangadex.js:17`, `test-madara.js:35` in `src/extension/page-scripts` | Only the whole number is read. Reading 10.5 marks chapter 10 as read, if that is new | Run (all but mangadex) |
@@ -459,15 +470,15 @@ Hints from reading the code, not tried with a real browser.
 | B13 | `src/extension/page-scripts/bookmark-banner.js:228` | `div.getElementById` doesn't exist. After an error only "Retry" appears, the explanation never does | Run |
 | B14 | `bookmark-banner.js:204`, `track-reading-progress.js:80-102` in `src/extension/page-scripts` | Titles are inserted as HTML. The title in the second file comes from the server, where anyone can create sources. Whether a script would run depends on the page | Insertion run, attack suspected |
 | B15 | `src/extension/page-scripts/track-reading-progress.js:79` | The class name is a random id. In 16 % of the cases it starts with a digit, the CSS is invalid and the "Marked as read" message is unstyled | Run |
-| B16 | `src/web/components/molecules/LinkingSection.jsx:70` | If generating a link number fails, the user sees nothing | Run |
-| B17 | `src/web/components/molecules/SupportedHosts.jsx:8,22` | The hosts are requested once. After a failure the list stays empty until the page is loaded again | Verified |
+| B16 | `src/web/components/molecules/LinkingSection.jsx` | Generating a link number now catches errors and shows an alert | Fixed |
+| B17 | `src/web/components/molecules/SupportedHosts.jsx` | Supported hosts retry loading when `Settings` is reopened after an error | Fixed |
 | B18 | `src/web/sw/sw.js:70-78` | Clicking a notification focuses the open window and also opens a new one | Verified |
-| B19 | `src/web/sw/sw.js` | Old caches are never deleted, each deployment leaves one behind | Verified |
+| B19 | `src/web/sw/sw.js` | Old caches are deleted on service worker `activate` | Fixed |
 | B20 | `src/common/db.js:131` | Chapters with the same date are sorted as text: 9, 8, 11, 10. This also affects which chapter counts as the oldest new one | Run |
 | B21 | `src/web/components/views/MangaFeed.jsx:63-66`, `src/web/store/atom.js:145` | If there are no older chapters, scrolling at the end still raises `maxOld` by 100 per request, without a limit (150 → 650 after 5 calls) | Run |
 | B22 | `src/web/store/atom.js:37` | Opening a second web tab resets the shared `maxOld` to 150 and prunes the chapters of the first tab | Verified |
-| B23 | `src/web/components/molecules/LinkDetector.jsx:23` | The key of the extension is only read while rendering. If the content script writes it later, the bar doesn't appear until something else renders it | Run; how often it happens is suspected |
-| B24 | `src/web/components/views/MangaList.jsx:78` | "Last Update" compares with `NaN` for series without chapters, which makes the order unreliable | Verified |
+| B23 | `src/web/components/molecules/LinkDetector.jsx` | Polls `sessionStorage` briefly for the extension key if written after initial render | Fixed |
+| B24 | `src/web/components/views/MangaList.jsx` | "Last Update" defaults missing chapter timestamps to `0` instead of comparing with `NaN` | Fixed |
 
 ### Oddities
 

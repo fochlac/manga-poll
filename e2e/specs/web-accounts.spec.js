@@ -69,11 +69,7 @@ test('the web app offers to use the account of the extension', async ({ server, 
     await browser1.connect(ACCOUNT.key)
     const web = await browser1.openWeb()
     const bar = connectBar(web, 'Manga-Scout extension detected.')
-    // B23: if the extension is slower than the app, it's only noticed when something else changes or by the next load
-    await expect.poll(async () => {
-        if (!await bar.isVisible()) await web.reload()
-        return bar.isVisible()
-    }).toBe(true)
+    await expect(bar).toBeVisible()
     // it can be closed
     await bar.locator('svg').click()
     await expect(bar).toBeHidden()

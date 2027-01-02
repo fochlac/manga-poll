@@ -1,4 +1,3 @@
-import 'regenerator-runtime/runtime.js'
 import { render } from 'preact'
 import { Provider } from './utils/atom'
 import { Router } from './components/molecules/Router'
@@ -17,7 +16,7 @@ const atom = createAtom(db, '')
 function App () {
     useEffect(() => {
         if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.register('/sw.js')
+            navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
         }
     }, [])
 
