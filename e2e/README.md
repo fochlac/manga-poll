@@ -43,7 +43,10 @@ test('a new chapter is shown', async ({ server, api, sites, browser1 }) => {
 
 - Every test gets an empty database, new sites and new browser profiles. The server has to be started by the test.
 - Never wait for a fixed time. Use `expect.poll(fn)` or `expect(locator)`. To check that something does *not* happen, wait for something that happens afterwards (e.g. the next request or `server.scrape()`).
-- Test the current behaviour. If it looks like a bug, mark it with a comment.
+- Test the current behaviour. If it looks odd, mark it with a comment.
+- For a real bug of [docs/clients.md](../docs/clients.md) test the **correct** behaviour. Put its number into the title and call `test.fail()` right before the assertion that is wrong today, so an error in the preparation still makes the test fail. As soon as the bug is fixed the test reports "Expected to fail, but passed": remove `test.fail()`.
+- Never check the number of elements in long lists, they may be virtualized. Use `scrollFeed()`, `scrollCards()`, `scrollStories()` and `scrollDetails()`, which return what was visible while scrolling.
+- Pages in the background are slow (one frame per second). Call `page.bringToFront()` if a popup was covered by another tab.
 - Only use `ACCOUNT` as account and never put real keys, hosts or data into a spec.
 
 ## Helpers
@@ -86,17 +89,61 @@ To add a site type create `support/sites/<type>.js` with the same exports as `ma
 
 | Call | Effect |
 | --- | --- |
+| `openPopupOver(page)` | Popup like it's opened while `page` is active, the only way to get its "Do you want to start tracking" banner |
 | `connect(key)` | The key arrives through the browser sync, like in a new browser |
 | `openPopup()`, `openWeb('/?link=...')` | Popup (in a tab) and web app, return the helper below |
 | `openPage(url)` | Any other page, e.g. `series.url`, returns the page of playwright |
-| `badge()` | Number on the icon as text |
+| `badge()`, `tooltip()` | Number on the icon as text, text while the mouse is over it |
 | `runAlarms()` | Runs the 5 minute alarm now, doesn't wait for the result |
 | `advance(ms)` | Skips time in the service worker, call `runAlarms()` afterwards |
+| `setOffline(true)` | Pages lose their connection, service workers don't. Stop the server as well |
+| `closeWithStorage({ sync, local })` | Replaces the complete storage and closes the browser. Start it again with its `profile` to test an update from an older version |
 | `readStorage('local')`, `writeStorage('sync', values)`, `worker`, `context` | Direct access |
 
-The UI of popup and web app is the same (`support/app-page.js`): `showFeed`, `unreadChapters`, `chapters`, `chapter`, `chapterLink`, `lock`, `expand`, `markRead`, `hideAll`, `tabBadge`, `showStories`, `stories`, `unfollow`, `openDetails`, `unfollowInDetails`, `openSettings`, `connect`, `reload`, `close` and `page`. With `openPopup({ fakeClock: true })` `popup.advance(ms)` skips time in the page.
+The UI of popup and web app is the same, see `support/app-page.js` for all helpers:
+
+| Part | Helpers |
+| --- | --- |
+| Feed | `showFeed`, `unreadChapters`, `chapters`, `chapter`, `chapterLink`, `openChapter`, `lock`, `expand`, `markRead`, `hideAll`, `tabBadge`, `scrollFeed`, `refreshTimer`, `isReadable` |
+| Stories as list | `showStories`, `stories`, `scrollStories`, `unfollow`, `openDetails` |
+| Stories as cards (default) | `showCards`, `cards`, `card`, `scrollCards`, `markReadInCard` |
+| Both | `search`, `sortBy` |
+| Details | `details`, `detailChapters`, `detailRow`, `scrollDetails`, `unfollowInDetails`, `closeDetails` |
+| Settings | `openSettings`, `connect`, `submitKey`, `linkNumber`, `clickButton`, `toggleDarkMode`, `colors`, `overlay`, `closeOverlay` |
+| Page | `reload`, `close`, `page`. With `openPopup({ fakeClock: true })` `popup.advance(ms)` skips time in the page |
 
 The buttons of the content script are outside of the visible area until the mouse is over them, use `page.getByText('Track Updates').dispatchEvent('click')`.
+
+### `traffic`
+
+Requests from browsers to `manga.fochlac.com`. Only active if a test uses this fixture.
+
+| Call | Effect |
+| --- | --- |
+| `sent('POST', '/api/sources')` | Bodies of the answered requests, the path may be a RegExp |
+| `operations()` | All operations that were sent to accounts |
+| `fail(method, path, status)` | The server isn't asked and the request fails. Chrome blocks requests of the extension after three answers with 5xx, use 400 if there are more |
+| `answer(method, path, fn)` | `fn(body)` returns `{ status, json }`, or nothing to ask the server |
+| `restore()` | Ends `fail` and `answer` |
+| `releaseWeb('Release 2')` | Publishes a new release of the web app which shows this name in the footer. It replaces the build time in the service worker, so adapt it if this changes |
+
+### Pages of other websites
+
+`support/pages` has small pages which are only served to the browser (`page.route`), for tests of the content script: `mangaSites` (series and chapter page for each detector), `variants` and `ordinaryPages`. Use `support/sites` if the server has to read them too.
+
+```js
+const { mangaSites, openReaderPage, waitForDetection } = require('../support/pages')
+
+const reader = await openReaderPage(browser1, mangaSites.madara.chapter(4))
+await expect.poll(() => reader.read().then(reader.marked)).toBe('Solo Hero - Ch. 4')
+```
+
+| Call | Effect |
+| --- | --- |
+| `banner`, `follow()`, `retry` | "Track Updates" and what it shows after an error |
+| `read()` | Scrolls in the second half of the page. Has to be repeated until the extension notices it |
+| `marked()` | Chapter in the message "Marked ... as read" |
+| `waitForDetection(browser)` | Until all pages which were opened before have been checked. Use it before checking that nothing happened |
 
 ## How it works
 

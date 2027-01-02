@@ -9,6 +9,7 @@ const { createGateway, APP_HOST } = require('./gateway')
 const paths = require('./paths')
 const { createServer } = require('./server')
 const { createSites } = require('./sites')
+const { createTraffic } = require('./traffic')
 const { waitFor } = require('./wait')
 
 let testCount = 0
@@ -61,6 +62,13 @@ const test = base.extend({
         }
         expect(log.match(/^\[e2e-blocked\].*/gm) || [], 'blocked connections of the server').toEqual([])
     }, { auto: true }],
+
+    // records and changes the requests of the browsers, see traffic.js
+    traffic: async ({ gateway }, use) => {
+        const traffic = await createTraffic(gateway)
+        await use(traffic)
+        await traffic.close()
+    },
 
     api: async ({ server, clientIp }, use) => use(createApi({ server, clientIp })),
 

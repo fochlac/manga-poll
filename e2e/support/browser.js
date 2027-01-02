@@ -51,13 +51,14 @@ async function openBrowser ({ gateway, folder, name, profile, sync, local }) {
     context.setDefaultTimeout(ACTION_TIMEOUT)
     const errors = []
     let isOpen = true
+    let isOffline = false
     context.on('close', () => {
         isOpen = false
     })
     context.on('page', (page) => page.on('pageerror', (error) => {
-        // Only happens while the server is stopped. Current behaviour, probably a bug: scrolling to the end of the feed
+        // Only happens while the server is stopped or the browser is offline. Current behaviour, probably a bug: scrolling to the end of the feed
         // loads more chapters, and nobody handles the error if this fails (incrementMaxOld in store/atom.js).
-        if (!/ failed with status 502/.test(error.message)) {
+        if (!/ failed with status 502/.test(error.message) && !(isOffline && /Failed to fetch/.test(error.message))) {
             errors.push(`${name} ${page.url()}: ${error.stack || error}`)
         }
     }))
@@ -94,6 +95,18 @@ async function openBrowser ({ gateway, folder, name, profile, sync, local }) {
         // The popup in its own tab, close it with popup.close(). fakeClock: see app.advance()
         openPopup: (options = {}) => open(`chrome-extension://${extensionId}/popup.html`, { size: { width: 600, height: 560 }, ...options }),
 
+        // The popup like it's opened by the user while the given page is active
+        async openPopupOver (page, { size = { width: 600, height: 560 } } = {}) {
+            await page.bringToFront()
+            const url = `chrome-extension://${extensionId}/popup.html`
+            const [popup] = await Promise.all([
+                context.waitForEvent('page'),
+                worker.evaluate((url) => chrome.tabs.create({ url, active: false }).then(() => null), url)
+            ])
+            await popup.setViewportSize(size)
+            return createAppPage(popup, url)
+        },
+
         // The web app, e.g. openWeb('/?link=541234536789021')
         openWeb: (url = '/', options = {}) => open(`https://${APP_HOST}${url}`, { size: { width: 1000, height: 800 }, ...options }),
 
@@ -114,6 +127,19 @@ async function openBrowser ({ gateway, folder, name, profile, sync, local }) {
         readStorage: (area) => worker.evaluate((area) => chrome.storage[area].get(), area),
         writeStorage: (area, values) => worker.evaluate(([area, values]) => chrome.storage[area].set(values), [area, values]),
 
+        // Text which is shown while the mouse is over the icon
+        tooltip: () => worker.evaluate(() => chrome.action.getTitle({})),
+
+        // Replaces the complete storage and closes the browser. Open it again with the same profile, then the extension
+        // starts with this data like after an update.
+        async closeWithStorage ({ sync = {}, local = {} }) {
+            await worker.evaluate(async ([sync, local]) => {
+                await Promise.all([chrome.storage.sync.clear(), chrome.storage.local.clear()])
+                await Promise.all([chrome.storage.sync.set(sync), chrome.storage.local.set(local)])
+            }, [sync, local])
+            await browser.close()
+        },
+
         // Runs all alarms of the extension now instead of waiting up to 5 minutes. Doesn't wait for the result.
         runAlarms: () => worker.evaluate(async () => {
             const alarms = await chrome.alarms.getAll()
@@ -121,6 +147,12 @@ async function openBrowser ({ gateway, folder, name, profile, sync, local }) {
             const when = performance.timeOrigin + performance.now()
             await Promise.all(alarms.map(({ name, periodInMinutes }) => chrome.alarms.create(name, { when, periodInMinutes })))
         }),
+
+        // Pages lose their connection. Service workers don't, so stop the server as well.
+        async setOffline (value) {
+            isOffline = isOffline || value
+            await context.setOffline(value)
+        },
 
         // Skips time in the service worker, open pages aren't changed (see app.advance()).
         advance: (ms) => worker.evaluate((ms) => {
