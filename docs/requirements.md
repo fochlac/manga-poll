@@ -38,3 +38,7 @@ What the product must do. How it works is described in [clients.md](clients.md) 
 `payload` is `null` if nothing but the sent operations has changed since `lastModified`. Errors have a `reason`: `unknown`, `deleted` or `invalid`.
 
 `GET`, `PUT` and `DELETE /api/links/:key` still exist for released extension versions. `PUT` replaces complete lists, but ignores an empty list of series if the account has some. New clients use `GET` to connect, and `PUT` only to restore an account.
+
+## Known issues, not changed
+
+- The admin password and the token for browserless are part of the source code.

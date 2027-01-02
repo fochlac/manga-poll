@@ -34,7 +34,7 @@ background ───────┘          │
 | `npm run test:package` | Repeats the build of Mozilla and shows the differences. Run `package` first |
 | `npm run patch` / `minor` / `major` | Raises the version in both manifests, commits, tags `release/x.y.z` and pushes. CircleCI publishes the tag to the Chrome Web Store, **also if the E2E tests fail** |
 
-The zip for Firefox is uploaded by hand, the web app is deployed with the server. File names have no hash, browsers always ask the server if a file has changed.
+Firefox and the web app have no automated release. File names have no hash, browsers always ask the server if a file has changed.
 
 ## Storage
 
