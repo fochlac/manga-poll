@@ -38,6 +38,9 @@ test('madara: new chapters and changes of a series', async ({ server, api, sites
     const account = await api.account()
     expect(account.sources[0].title).toBe('New Title')
     expect(account.lastModified).toBeGreaterThan(lastModified)
+    // and nothing if there is no change
+    await server.scrape()
+    expect((await api.account()).lastModified).toBe(account.lastModified)
 })
 
 test('madara: chapters which are announced too early are added as soon as they can be read', async ({ server, api, sites }) => {

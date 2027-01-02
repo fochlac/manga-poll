@@ -51,13 +51,17 @@ export async function updateSource (id: string, values: Partial<Source>): Promis
     if (url !== source.url && !isPublicUrl(url)) {
         throw new Error(`Cannot update. The address "${url}" isn't allowed.`)
     }
-    Object.assign(source, {
+    const changes = {
         title,
         url,
         mangaId,
         imageUrl: imageUrl || source.imageUrl,
         description: description || source.description
-    })
+    }
+    // otherwise clients would load their account again after each run
+    if (Object.keys(changes).every((key) => changes[key] === source[key])) return source
+
+    Object.assign(source, changes)
     markLinksWithSourceChanged(id)
     save()
     return source

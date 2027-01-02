@@ -213,7 +213,6 @@ Security:
 
 Others:
 
-- Every run marks all accounts of the scraped sources as changed, also if nothing is different (`updateInfo` in `scheduler.ts`). So clients load their complete account after each run, and `sources.json` and `links.json` are written each time.
 - Front pages with an error or a new layout cause no warning, they look like a page without followed series.
 - If a followed series isn't on the front page, another one with the same title replaces its data.
 - If sources of one host have different front page types, the parser of the first one reads all.
