@@ -40,7 +40,8 @@ function createServer ({ folder, gateway }) {
                 env: {
                     ...process.env,
                     NODE_OPTIONS: `--require "${paths.hook.replace(/\\/g, '/')}"`,
-                    NODE_EXTRA_CA_CERTS: gateway.caFile,
+                    // the gateway has the same certificate for all hosts
+                    NODE_TLS_REJECT_UNAUTHORIZED: '0',
                     PORT: String(port),
                     DB_PATH: dbFolder,
                     LINK_FAILURE_DELAY: '100',

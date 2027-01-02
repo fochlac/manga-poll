@@ -1,529 +1,162 @@
 # Clients: browser extension and web app
 
-This describes what the clients do today, including their bugs. What they should do is in [requirements.md](requirements.md).
-Paths are relative to the repository root. The admin page `src/web/stats` is not covered.
+What can't be seen quickly in the code: how the parts work together, formats, and the reasons behind them. The product rules are in [requirements.md](requirements.md), the server is described in [server.md](server.md).
 
-## Contents
+## Overview
 
-1. [Bundles and builds](#bundles-and-builds)
-2. [Store](#store)
-3. [Storage](#storage)
-4. [Data flow and timing](#data-flow-and-timing)
-5. [Content scripts](#content-scripts)
-6. [User interface](#user-interface)
-7. [Service worker of the web app](#service-worker-of-the-web-app)
-8. [Invariants](#invariants)
-9. [Notes for tests](#notes-for-tests)
-10. [Bugs and oddities found](#bugs-and-oddities-found)
-11. [File map](#file-map)
-
-## Bundles and builds
-
-The UI uses Preact 10 and styled-components (through the alias `react` → `preact/compat`). The store is `tiny-atom`.
-`src/common` is shared by all bundles. The popup has no UI code of its own except `popup.js` and `popup/bookmark-banner.jsx`; everything else comes from `src/web`.
-
-| Output in `dist/` | Entry point | Runs in |
+| Part | Entry point | Task |
 | --- | --- | --- |
-| `extension_*/popup.js`, `qrcode.js` | `src/extension/popup.js` | Popup (`qrcode.js` lazy-loaded when Settings shows a linked account) |
-| `extension_*/sw.js` | `src/extension/service-worker/sw.js` | Chrome: service worker (manifest v3). Firefox: persistent background page (manifest v2) |
-| `extension_*/content-script.js` | `src/extension/content-script.js` | Top frame of every http(s) page |
-| `extension_*/test-bookmark.js` | `src/extension/test-bookmark.js` | Injected into the active tab when the popup opens |
-| `web/index.<hash>.js`, `qrcode.<hash>.js` | `src/web/index.js` | Web app (`index.html` generated with the hashed filename; `qrcode` chunk lazy-loaded) |
-| `web/sw.js` | `src/web/sw/sw.js` | Service worker of the web app (fixed path) |
-| `web/stats.js` | `src/web/stats/stats.js` | Admin page (`stats.html`, fixed path) |
+| Popup | `src/extension/popup.js` | The UI of the web app, plus a banner to follow the series of the active tab |
+| Background of the extension | `src/extension/service-worker/sw.js` | Refresh every 5 minutes, badge, answers for the content script. Service worker in Chrome (manifest v3), persistent page in Firefox (v2) |
+| Content script | `src/extension/content-script.js` | Runs on every page: detects series, shows the banner, tracks the reading progress |
+| Web app | `src/web/index.js`, `src/web/sw/sw.js` | The same UI with another storage adapter, a service worker for the offline start |
+| Admin page | `src/web/stats` | Independent of the rest, see [server.md](server.md) |
 
-`extension_*` stands for `extension_chrome` and `extension_firefox`. Both are built from the same sources; only the manifest differs.
+UI: Preact, styled-components, `tiny-atom`. `src/common` is shared by all parts. Both clients call the live server, its address is fixed in `src/extension/constants.js` (the web app uses its own origin).
 
-### How extension and web app differ
+```
+popup / web tab ──┐ actions write                          ┌── POST /api/links/:key/sync (account)
+                  ├──> createDB (src/common/db.js) <──> createSync ── POST /api/urls/fetch (chapters)
+background ───────┘          │
+   ^                         └── onChange in all contexts ──> store of the UI, badge, sync
+   └── messages of the content script
+```
 
-| | Extension | Web app |
-| --- | --- | --- |
-| Storage adapter | `src/extension/storage.js`: `chrome.storage.sync` and `.local` | `src/web/storage.js`: IndexedDB without a library; ignores the namespace |
-| Change events | `chrome.storage.onChanged`. Chrome only reports keys whose value changed | Every written key is reported, changed or not. Own context directly, other tabs through the `BroadcastChannel` `manga-scout-storage` |
-| API address | `src/extension/constants.js`, hard-coded to the live server | `''` (same origin) |
-| Background work | Alarm every 5 minutes, badge, messages | Static asset caching in `web/sw.js` |
-| Props | `small`, `isExtension` | none |
-| Reading progress | Content script | None |
+**The UI never changes its store directly:** actions write to the storage, and the store (`src/web/store/atom.js`) follows `db.onChange`. The same way popup, tabs and background learn about each other's changes.
 
-### Build configs
+## Build, package, release
 
-| Command | Config | Result |
-| --- | --- | --- |
-| `npm run build` | `webpack.config.prod.js` | All bundles (`web`, `chrome`, `firefox`), minified production mode, no `eval`, no source maps |
-| `npm run build:package` | `webpack.config.package.js` | Same minified production build for release packages (Chrome, Firefox and web) |
-| `npm run watch` | `webpack.config.js` | Multi-compiler development build with inline source maps |
-| `npm run package` | `build:package` + `zip-files.js` | Also writes `dist/extension_chrome.zip`, `extension_firefox.zip` and `extension_firefox_source.zip` |
-| `npm run test:package` | `webpack.config.ff.js`, `compare-source.js` | Rebuilds Firefox from `dist/extension_firefox_source` and compares every output file |
-
-- `webpack.config.js` exports three separate webpack configs (`web`, `chrome`, `firefox`, sharing `webpack.config.ff.js`). Build scripts clean `./dist` with Node's `fs.rmSync`, so they work cross-platform.
-- `__SWVERSION__` (build timestamp `version_<ms>`) and `__PRECACHE_URLS__` (emitted by `WebAssetsPlugin`) are only injected into `web/sw.js`. Extension builds contain no build timestamp so Firefox source builds are deterministic.
-- `WebAssetsPlugin` generates `dist/web/index.html` pointing to `/index.<hash>.js` and `/index.css` while keeping `/sw.js`, `/stats.html` and `/stats.js` at fixed addresses.
-- Babel targets `chrome >= 99, firefox >= 102, safari >= 15.4`, so async/await and modern syntax compile natively.
-- `polished` is replaced with precomputed CSS variables in `src/web/utils/theme.js`; `@wojtekmaj/react-qr-svg` is dynamically imported into a separate `qrcode` chunk; unused packages and Node polyfill fallbacks were removed.
-
-Sizes measured on 2027-01-02 (`build` and `build:package` produce identical minified outputs):
-
-| Bundle | Raw | gzip |
-| --- | --- | --- |
-| `extension_*/popup.js` | 150 kB | 50 kB |
-| `extension_*/qrcode.js` (lazy) | 22 kB | 8 kB |
-| `extension_*/content-script.js` | 18 kB | 5 kB |
-| `extension_*/sw.js` | 16 kB | 6 kB |
-| `extension_*/test-bookmark.js` | 9 kB | 3 kB |
-| `web/index.<hash>.js` | 149 kB | 49 kB |
-| `web/qrcode.<hash>.js` (lazy) | 22 kB | 8 kB |
-| `web/sw.js` | 1.3 kB | 0.6 kB |
-| `web/stats.js` | 9 kB | 3 kB |
-
-### Release
-
-1. `npm run patch`, `minor` or `major` runs `build/release.js`. It needs a clean working tree, raises the version in both manifests, commits, tags `release/x.y.z` and pushes.
-2. CircleCI (`.circleci/config.yml`) builds every branch and release tag: `npm ci`, `build:package`, `zip-files.js`. It doesn't run the tests.
-3. For a release tag it runs `build/publish.mjs`, which uploads and publishes the Chrome zip.
-
-The repository has no automated release for Firefox or the web app. The server serves `dist/web`. The `version` in `package.json` isn't used.
-
-## Store
-
-`src/web/store/atom.js` creates the store; `src/web/utils/atom.js` has the hooks. The store is a copy of the storage for the UI: **most actions only write to the storage, and the store follows through `db.onChange`.**
-
-### State
-
-| Key | Content | Updated by |
-| --- | --- | --- |
-| `isLoading` | `true` until `initStore` is done | `initStore` |
-| `route` | `{ key, params, query, overlay }` | `navigate`, `overlay`, browser history events |
-| `externalKey` | 15 digit key from `?link=` | Set once |
-| `urls` | `{ newUrls, oldUrls }`, newest first | Storage keys `urls`, `hidden`, `hide` |
-| `sources` | `{ [id]: source }` | Storage key `sources` |
-| `link` | `{ key }` or `null` | Storage key `link` |
-| `settings` | `{ dark }` | Storage key `localSettings` |
-| `maxOld` | Number of old chapters to load | Storage key `maxOld` |
-| `fetchTime` | `{ lastPing, nextPing }` | Schedule |
-| `hosts` | `{ stable, unstable }` | `fetchHosts` |
-| `hide` | Timestamp | `initStore` only. Goes stale, nobody reads it |
-
-### Actions
-
-`dispatch(name, payload)` takes **one** payload. It returns what the action returns, usually a promise.
-
-| Action | What it does |
+| Command | Result |
 | --- | --- |
-| `initStore` | Fills the store with what `init` of the storage has read, ends the loading state. Resets `maxOld` to 150 if no other page is open |
-| `navigate(key)` | Pushes the path and replaces `route`, which also closes an overlay. Declares `params` and `query`, but they never arrive |
-| `overlay(id)` | Sets `route.overlay` |
-| `triggerFetch` | Refreshes now and restarts the 60 s countdown |
-| `connectToLink(key)` | Sends pending changes, replaces the local data with the account, refreshes. Rejects if the key is wrong |
-| `createNewLink` | Creates an account from the local data |
-| `unlinkAccount` | Sends pending changes, then disconnects. Data stays |
-| `reset` | Sends pending changes, then clears series, chapters, read marks, settings and link. `hide` stays |
-| `resetAndDeleteAccount` | Deletes the account on the server, then clears like `reset`. Rejects if the server fails |
-| `fetchHosts` | Loads the supported hosts |
-| `fetchSourceChapters(id)` | Loads up to 10000 chapters of a series and merges them into the storage |
-| `followSource(source)` | Creates the source on the server, stores it, refreshes in the background. Rejects if the server fails |
-| `deleteSource(id)` | Removes the series and its chapters, sends the change |
-| `hideChapter(id)` | Marks a chapter as read, sends the change |
-| `hideAll` | Marks everything as read, sends the change |
-| `incrementMaxOld` | Loads 100 more old chapters, then raises `maxOld`. Does nothing if the last refresh has shown that the server has no older ones. Parallel calls share one promise, errors are logged |
-| `setTheme(dark)` | Writes `localSettings.dark` |
+| `npm run build` | `dist/web` (served by the server), `dist/extension_chrome`, `dist/extension_firefox`. Both extensions only differ in their manifest |
+| `npm run watch` | The same as development build with source maps |
+| `npm run package` | Build, plus `dist/*.zip` and the sources for Mozilla. Mozilla repeats the build with them, so the output must not depend on time or place |
+| `npm run test:package` | Repeats the build of Mozilla and shows the differences. Run `package` first |
+| `npm run patch` / `minor` / `major` | Raises the version in both manifests, commits, tags `release/x.y.z` and pushes. CircleCI publishes the tag to the Chrome Web Store, **also if the E2E tests fail** |
 
-### What components read
-
-| Component | Reads |
-| --- | --- |
-| `Theme` | `settings.dark` |
-| `Cover` | `isLoading` |
-| `Header`, `NavigationTab` (2×), `Router` | `route` |
-| `TabBar` | `urls` |
-| `LinkDetector` | `link`, `isLoading`, `externalKey` |
-| `MangaFeed` | `urls`, `maxOld` (only causes renders) |
-| `RefreshTimer` | `fetchTime` |
-| `MangaList` | `urls`, `sources` |
-| `MangaCard`, `MangaRow` | `sources[sourceId]` |
-| `SettingsView` | `settings`, `link`, `externalKey` |
-| `LinkingSection` | `link` |
-| `SupportedHosts` | `hosts` |
-
-### When components render
-
-- Each `useSelector` is its own listener. After every `atom.set` each one waits for an animation frame, runs its selector and compares the result: objects by their first level, everything else by identity.
-- **The selector of the first render is kept.** It must not depend on props that change. `MangaCard` and `MangaRow` only work because their `key` is the source id.
-- Listeners run in the order in which the components were first rendered, so parents come first. A render by the parent cancels the pending update of the child.
-- Unchanged data keeps its identity: `sources[id]`, the chapters and the lists `newUrls` and `oldUrls` are the same objects as before if they didn't change, and `atom.set` is only called for changed values. Never modify them.
-- The `Router` renders the view again when an overlay opens or closes.
+Firefox and the web app have no automated release. File names have no hash, browsers always ask the server if a file has changed.
 
 ## Storage
 
-`createDB(adapter)` in `src/common/db.js` is the only access to this data. The web app stores all keys in one IndexedDB store. The names are those of localForage, which older releases used: database `localforage`, store `keyvaluepairs`. Both adapters read and write several keys at once, so nobody sees a part of a change.
+`createDB(adapter)` is the only access. The adapters write several keys at once, so nobody sees a part of a change. The web app has no areas, everything is in the IndexedDB `localforage`, store `keyvaluepairs` (names of a library that older releases used, they must stay).
 
-| Key | Area in the extension | Format | Written by |
-| --- | --- | --- | --- |
-| `link` | sync | `{ key }` or `null` | connect, create, remove, reset |
-| `uid` | sync | Account key, or `anon_` + 20 characters. Sent as header `msuid` | init, connect, create, remove, reset |
-| `hide` | sync | Timestamp in ms. Older chapters are read | init (today 00:00), `hideAll`, reading the last chapter, sync |
-| `sources` | local | Array of `{ id, title, type, url, mangaId, imageUrl, description, created }` | migration, follow, unfollow, sync, connect, reset |
-| `urls` | local | **JSON string** (about 5 times faster than an array in Chrome): array of `{ id, title, url, chapter, host, created, sourceId, lockedUntil? }`, newest first | migration, refresh, details, unfollow, connect, reset |
-| `urlsVersion` | local | `<schema>.<random>`, see [below](#reading-the-chapters) | with each change of `urls` |
-| `lastRefresh` | local | `{ time, sourceIds, hasMore }` of the last successful refresh, or `null`. `hasMore`: the server has older chapters | refresh, unfollow, connect, sync, reset |
-| `hidden` | local | `{ [chapterId]: true }` | migration, reading, `hideAll`, sync, connect, reset |
-| `localSettings` | local | **JSON string**: `{ dark }` | settings, reset |
-| `maxOld` | local | Number | start of the only page (150), scrolling |
-| `syncState` | local | `{ key, lastModified, operations }` | every change while linked, sync, connect, create. Removed on disconnect |
-
-Chapter id: `host--sourceId--chapter`, without spaces and brackets in the chapter (`createUrlId`). The server uses the same rule (`server/src/utils/keys.ts`).
-
-Other storage:
-
-| Where | Key | Meaning |
+| Key | Area | Format |
 | --- | --- | --- |
-| `localStorage` of popup and web app | `persisted-state_manga-list-filter` | `ALPHABET` (default) or `CHANGED` |
-| same | `persisted-state_manga-list-type` | `CARD` (default) or `LIST` |
-| `localStorage` of a manga page | `<series url>` | If it is `hidden`, the banner isn't shown. Nothing ever writes it |
-| `sessionStorage` of a manga page | `<chapter id>` | How often the chapter was opened in this tab (up to 10) |
-| `sessionStorage` of the web app | `MangaScoutLinkKey` | Account key of the extension or `unlinked`. Written by the content script, read by `LinkDetector` |
-| Cache API of the web app | `version_<build time>` | See [service worker](#service-worker-of-the-web-app) |
+| `link` | sync | `{ key }` or `null` |
+| `uid` | sync | Key of the account or `anon_` + 20 characters, sent as header `msuid` to count users |
+| `hide` | sync | Timestamp in ms, chapters created before are read |
+| `sources` | local | `[{ id, title, type, url, mangaId, imageUrl, description, created }]` |
+| `urls` | local | **JSON string**, much faster than an array in Chrome: `[{ id, sourceId, title, url, chapter, host, created, lockedUntil? }]`, newest first |
+| `hidden` | local | `{ [chapterId]: true }`, read chapters which are newer than `hide` |
+| `localSettings` | local | **JSON string**: `{ dark }` |
+| `syncState` | local | `{ key, lastModified, operations }`, see [Sync](#sync). Only with an account |
 
-### Reading the chapters
+- **The sync area is shared between browsers, the series are not.** So nothing that describes the state of the series may be stored there.
+- The id of a chapter is `host--sourceId--chapter` without spaces and brackets, the server uses the same rule (`server/src/utils/keys.ts`).
+- Outside of `createDB`: `localStorage` has the display and order of the stories (`persisted-state_*`). `sessionStorage` of the web app has `MangaScoutLinkKey`, written by the content script: the key of the extension or `unlinked`. `sessionStorage` of a manga page counts how often a chapter was opened.
 
-`urls` is the only big value. `db.js` keeps the parsed and sorted list in memory together with its `urlsVersion`. `readChapters` first reads only the small keys and uses the list if the stored version is still the same, otherwise it reads `urls` again. So marking a chapter as read doesn't read, parse or sort the list, and no context uses outdated data.
+### Older formats
 
-- `urls` is only written together with a new `urlsVersion` (`createUrlValues`). Only a migration removes the version instead, until the next refresh the list is read each time.
-- A change event for `urls` always invalidates the list. This covers a tab with an older release of the web app, which doesn't know the version.
-- The list in memory is only used for reading and to decide whether a chapter is the last new one. Everything that writes `urls` reads the stored text first.
+`init` in `db.js` migrates them when a context starts. Versions before 2.0 (everything in the sync area) aren't supported anymore.
 
-### Migrations
-
-`init` runs under the `db` lock every time a context starts: each popup, tab and wake-up of a service worker. It reads everything with one request per area; `getInitialState` passes this on to the store.
-
-`hide`, `uid` and `link` are checked at each start, because other browsers with older versions write them too. Everything else is only migrated if the schema in `urlsVersion` isn't the current `SCHEMA_VERSION`, or if keys of an older version exist. The version is added by the first refresh. **If a migration is added, raise `SCHEMA_VERSION`.** Data of the server (sources, chapters, read marks) is normalized whenever it arrives.
-
-| Old data | Result |
+| Version | Difference |
 | --- | --- |
-| `hiddenRegistry` and `hiddenChapters_<n>` (JSON strings, releases before 2.2.0), or a single `hiddenChapters` | Merged into `hidden`, old keys removed |
-| `sources` as an object, entries without id | Array without them |
-| `urls` as an object, duplicate ids | Array, the entry with the highest `created` wins |
-| Old Asura hosts and `/series/` paths | Normalized `url`, `mangaId`, `host`, `chapter` and chapter `id`, also in `hidden` |
-| `link` with `lastModified` | Still works, `lastModified` is ignored. The first sync loads the whole account |
-| `uid` empty or `anon_` | New id |
+| 2.1 and older | Read chapters are JSON strings in `hiddenChapters_<n>`, listed in `hiddenRegistry`, or one `hiddenChapters`. `sources` and `urls` might be objects with outdated hosts of Asura. `link` has a `lastModified`, which is ignored |
+| 2.2 | As today. `maxOld` is ignored |
+
+The sync area can contain old values at any time, because another browser of the user may have an older version. The same is true for ids of Asura chapters in an account. So `hide`, `uid` and read marks are checked whenever they arrive.
 
 ### Locks
 
-`src/common/lock.js` uses Web Locks (`manga-scout-db`, `manga-scout-sync`, `manga-scout-refresh`), which cover all contexts of an origin. Without them, for example on plain http, a queue covers the own context only.
+`src/common/lock.js` uses Web Locks, which cover all contexts of an origin.
 
-- `db` protects every read-modify-write (`change()` in `db.js`).
-- `sync` protects talking to the account.
-- `refresh` is held while the chapters are loaded, so popup and service worker don't load the same at the same time.
-- Order: `refresh`, `sync`, `db`. Code holding one of them may take those after it, never the other way round.
-- `manga-scout-page` is different: each popup and tab holds it in shared mode as long as it is open. `hasOpenPage()` checks it before chapters are dropped. Without Web Locks no other page is noticed.
-- The locks can't be nested. Calling a `change()` function inside `change()` blocks forever; use `getRaw` and its helpers there.
-- `link.create` holds `db` while it waits for the server (up to 30 s). Local changes wait that long.
-- `setMaxOld` and `settings.local.set` don't use the lock.
+- `db`: every read-modify-write runs in `change()`. It can't be nested, calling another changing function inside of it blocks forever.
+- `sync`: only one context talks to the account. Code that holds it may take `db`, never the other way round.
+- `page`: held by each open popup and tab, see `prune` below.
+- `link.create` holds `db` while it waits for the server, so no change gets lost in between.
 
-## Data flow and timing
+## Refresh
 
-### Timers
+When a page is opened and then every minute while it is visible, with the alarm of the background, and after following a series:
 
-| What | When | Where |
-| --- | --- | --- |
-| Refresh in popup and web tab | Every 60 s while the page is visible, see [below](#opening-the-popup-or-the-web-app) for the first one. If it was due in the background: as soon as the page is visible | `store/atom.js`, `common/schedule.js` |
-| Timer of the schedule | At most every 15 s, in case the computer was asleep. None while the page is in the background | `common/schedule.js` |
-| Refresh countdown | 1 s, if there are new chapters | `RefreshTimer.jsx:33` |
-| Alarm `urls` of the extension | 30 s after it was created, then every 5 min | `service-worker/sw.js` |
-| Lock countdown | 30 s per locked row | `hooks/use-lock.js` |
-| Request timeout | 30 s | `common/api.js` |
-| Page detection | When the page is idle (at most 1 s later), once more 1.5 s later if nothing was found | `content-script.js` |
+1. Sync with the account. If this fails, the chapters are loaded anyway.
+2. `POST /api/urls/fetch` with the ids of all series: everything since `hide`, 150 older chapters and at least 2 of each series.
+3. `importUrls` adds them to the stored ones.
 
-### Opening the popup or the web app
+- **`prune`:** chapters that weren't loaded again are only dropped if no page is open, otherwise they would disappear while the user looks at them (after scrolling or in the details, which load more).
+- The server might answer with the id of another series, if it has merged duplicates. So chapters of sources that weren't requested are kept.
+- At the end of the feed 100 older chapters more are requested, the details load all chapters of a series.
+- Locks of chapters end without a request, everything compares `lockedUntil` with the clock.
 
-1. `createAtom` reads `?link=` and `?impressum`, then replaces the path. An unknown path becomes `/feed`.
-2. `createDB` runs `init`.
-3. `initStore` fills the store with the data of `init`. The cover is shown until then, its logo only after 300 ms.
-4. If the last refresh is older than 60 s: refresh. It drops chapters that weren't loaded again, unless another page is open. Later refreshes of the same page never drop anything.
-5. Otherwise only the account is synced, which is a small request, and none without account. The chapters are loaded if this has added a series. The next refresh is 60 s after the last one.
+## Sync
 
-### Refresh (`src/common/sync.js`)
+With an account each change is stored together with an operation (`follow`, `unfollow`, `read`, `readAll`) in **one** write. Sending operations instead of lists means that a client with outdated data can't undo the changes of others.
 
-1. `sync({ force: true })`: if linked, `POST /api/links/:key/sync` with the pending operations.
-2. Read all source ids. Without sources there is no chapter request.
-3. `POST /api/urls/fetch` with `{ sources, date: hide, limit: maxOld, requiredPerSource: 2 }`. The full list is sent each time.
-4. `importUrls` keeps the chapters of followed sources. If `canPrune` allows it the response replaces the stored list, otherwise it is merged. `urls` is only written if something changed, `lastRefresh` always.
-
-`loadMissing` does the same, but only if a source wasn't part of the last refresh. After following, the page and the service worker both call it, the second one finds nothing to do.
-
-If the sync fails, the chapters are still requested. The user doesn't see failed refreshes.
-
-### Local change, for example marking as read
-
-1. `db.urls.hide` writes `hidden` and, if linked, appends the operation to `syncState` in the same write.
-2. The change event updates the store and, in the extension, the badge. The store handles its events one after another.
-3. The page calls `sync()`. In the extension the service worker does the same when `syncState` changes, in case the popup was closed. The `sync` lock makes sure that only one of them sends.
-4. `confirmSync` removes the sent operations. If the server returned the account, the operations added in the meantime are applied on top of it.
-
-### Answers of the sync
+- The page sends them at once. The background does the same after every change of the storage, because the popup might already be closed.
+- `confirmSync` removes exactly the operations that were sent. If the server has returned the account, it replaces the local data, and operations which were added in the meantime are applied on top.
+- Failed operations stay in the queue and are sent with the next sync. All of them can be repeated.
+- `hide` becomes the highest `created` + 1 instead of the current time, so chapters that the client doesn't know yet stay new. It is stored before `hidden` is emptied, because the browser can reject writes to the sync area.
 
 | Answer | Reaction |
 | --- | --- |
-| `valid` | Operations are removed, `payload` is stored |
-| `unsupported` (404 without JSON) | `syncLegacy`: `GET`, apply locally, `PUT` |
-| `unknown` | `PUT` with the local data restores the account |
-| `deleted` | Disconnect, keep the data. `link` is in the synced storage, so this affects all browsers of the profile |
-| `invalid`, error, timeout | Operations stay and are sent again next time |
+| `valid` | `payload` is the account, or `null` if only the sent operations have changed it |
+| `unknown` | The server lost the account, it is restored from the local data |
+| `deleted` | Disconnect, but keep the series |
+| Anything else | The operations stay |
 
-If the account is empty on the first contact and there are local series, the local series are kept and uploaded.
+If the account is empty on the first contact, the local series are uploaded instead of deleted.
 
-### Service worker of the extension
+## Content script
 
-| Trigger | Reaction |
-| --- | --- |
-| Any start | Create the alarm if it is missing, update the badge |
-| Alarm | Refresh, update the badge. Chapters are only dropped if no popup is open |
-| `hide`, `hidden` or `urls` changed | Update the badge |
-| `sources` changed | `loadMissing()` |
-| `syncState` changed | `sync()` |
+It runs on everything the user visits, so **it must cost nothing there**: it waits until the page is idle, looks for classes and ids before complex selectors, and sends and stores nothing without a detected series. If it finds nothing, it tries once more after 1.5 s, because some sites create their content later.
 
-The badge shows the number of new chapters that aren't locked, `99+` from 100. When a lock ends, the badge changes with the next alarm; the tab bar needs at most 30 s.
+On `https://manga.fochlac.com` it only passes the key of the account to the web app. **Whoever knows the key can change and delete the account**, so the origin is compared exactly.
 
-### Messages
+Titles come from websites and from the server, where everybody can create series: insert them only as text. Clicks and scroll events of page scripts are ignored (`isTrusted`).
 
-All use `runtime.sendMessage`. The handlers are in `service-worker/message-handler.js`.
+### Detection
 
-| Message | From → to | Answer |
+`extract-source.js` chooses by host, then by the theme of the page. The values which aren't obvious:
+
+| Type | Recognized by | Quirks |
 | --- | --- | --- |
-| `{ action: 'PAGE_MATCH', source }` | Content script → worker | `SHOW_BOOKMARK`; `TRACK_PROGRESS` with `url`, `source`; or `{}` |
-| `{ action: 'SAVE_BOOKMARK', source }` | Banner → worker | `SAVE_BOOKMARK_SUCCESS` or `SAVE_BOOKMARK_ERROR` |
-| `{ action: 'MARK_READ', url }` | Reading progress → worker | `MARK_READ_SUCCESS` or `MARK_READ_ERROR`; `{}` after an exception |
-| `{ action: 'REQUEST_LINK' }` | Nobody sends it | `LINK_RESPONSE` |
-| `{ action: 'GET_SOURCE' }` (`tabs.sendMessage`) | Popup → content script of the active tab | The detected series or nothing |
-| `{ type, id, title, url, chapter }` without `action` | `test-bookmark.js` → popup | None. Only injected if the tab has no content script, e.g. because it is older than the extension |
-
-The detector calls the id of a series `id`; stored sources call it `mangaId`. The banners convert it.
-
-## Content scripts
-
-The script is injected into every http(s) page without `run_at`, so at `document_idle`. It looks for a series when the page is idle and, if there is none, once more 1.5 s later. Pages that change without a reload aren't detected again.
-
-**It runs on everything the user visits, so it has to cost nothing there:** no reading of the HTML, class and id lookups before selectors, no log, no message and no storage access without a detected series. A page with 12000 elements takes about 0.3 ms.
-
-1. `extractSource()` chooses a detector and returns `{ type, id, title, url, chapter? }`, or nothing if something except the chapter is missing. Errors are caught and logged.
-2. `PAGE_MATCH` asks the service worker. A series is known if `getHost(url)` and the id match.
-3. Unknown: show the banner. Known, and `chapter` is the `chapter` of a new, unlocked chapter: track the progress. Otherwise nothing happens. Leading zeros and the volume of fanfox are ignored, if only one new chapter fits.
-
-If `location.origin` is exactly `https://manga.fochlac.com` or `http://localhost:43214`, the script only writes the account key to the `sessionStorage`. **Whoever knows the key can change and delete the account**, so never decide this by searching in the address.
-
-### Detectors
-
-`page-scripts/extract-source.js` uses the first rule that fits, in this order.
-
-"Host" includes its subdomains.
-
-| Rule | Detector | Id and URL | Chapter |
-| --- | --- | --- | --- |
-| Host `fanfox.net` | `test-fanfox.js` | Path `/manga/<id>/` | `Ch.` in `.reader-header-title-2` without leading zeros |
-| Host `webtoons.com` | `test-webtoon.js` | Id: `title_no`. URL: first 6 parts of the address | `episode_no` |
-| Host `mangadex.org` | `test-mangadex.js` | `/title/<id>`, or the link to the title. URL: `https://api.mangadex.org/manga/<id>` | `Ch. <n>` in `.chapter` |
-| Host `reaperscans.com` | `test-reaper.js` | `/series/<id>` | Number in `main .fixed h1` |
-| Host `asuracomic.net` or `asurascans.com` | `test-asura.js` | `/comics/<id>` or `/series/<id>`, else the third breadcrumb in the JSON-LD. The 8 character suffix is cut, the `-` stays | `/chapter/<n>`, else `og:title` |
-| Path contains `/comics/<number>-`, HTML contains `Powered by Genkan.` | `test-genkan.js` | `/comics/<number>-<name>` | Last part of the path, if the last two parts are numbers |
-| `.ts-breadcrumb.bixbox`, `.readingnavtop .backseries a`, `.headpost .allc a` or `#content .hentry .thumb img` exist | `test-mangastream.js` | URL: "back to series" link or second breadcrumb, without them the page itself if it has `#chapterlist`. Id: its last part | Number after "chapter" in `.chpnw` or the heading, else the first one. The title is removed before. Else the same in the address |
-| Everything else | `test-madara.js` | Id: most frequent value of several Madara elements, without it the detection ends. URL: first two parts of the path, needs a `/` after them | Most frequent `data-chapter` |
-
-There is no separate rule for series pages and chapter pages: a page with a `chapter` counts as a chapter page. Titles come from the heading, breadcrumb or metadata.
+| `fanfox` | Host | Chapters have leading zeros and volumes: `001`, `12 (Vol. 2)`. They are ignored when comparing, unless more than one new chapter fits |
+| `webtoon` | Host | Id and chapter are parameters of the address |
+| `mangadex` | Host | The stored address is the one of the API. Chapter pages are filled later, the series is only known from a link |
+| `asura` | Host | The slug ends with 8 characters that change with each build of the site. They are cut, the `-` stays. Hosts and paths have changed several times, see `chapters.js`. The server needs the same rules (`server/src/utils/parse.ts`) |
+| `genkan` | Path `/comics/<number>-` and a text in the HTML | The text is only searched if the path fits, reading the HTML is slow |
+| `mangastream` | Breadcrumb or link back to the series | Titles may contain numbers, so the title is removed before the number of the chapter is searched. Many blogs have a similar structure, without these links a list of chapters is required |
+| `madara` | Everything else with an id of the theme | Its variants contradict each other, so the most frequent id, title and chapter are used |
 
 ### Relation to the server parsers
 
-The detector's `type` chooses the parser on the server (`server/src/parser`). The `chapter` of both must be written the same way, otherwise reading progress doesn't work. `findChapterNumber` turns `chapter-10-5` into `10.5`.
-
-| Type | Server parser | Chapter on the server | Same format? |
-| --- | --- | --- | --- |
-| `asura` | yes | `[\d.]+` from the URL | Yes |
-| `webtoon` | yes | `episode_no` | Yes |
-| `genkan` | yes | Text of the list | Yes, if the text is only the number |
-| `mangastream` | yes | `[\d.]+` | Yes |
-| `reaper` | yes, but the server deletes these sources when it starts | `[\d.]+` | Yes |
-| `mangadex` | yes | `attributes.chapter` | Yes |
-| `madara` | yes | From the URL, `12-5` becomes `12.5` | Yes, except for more than two parts (`1-2-3`) |
-| `fanfox` | yes | `001`, or `1 (Vol. 2)` with a volume | Compared without zeros and volume |
-| none | `flame`, `mangagalaxy` | | Can't be created by a client |
-
-Asura normalization exists twice: `src/common/utils.js` and `server/src/utils/parse.ts`. Keep them equal.
-
-### Banner on manga pages
-
-`bookmark-banner.js` adds a tab at the right edge, which opens on hover. "Track Updates" sends `SAVE_BOOKMARK` and shows an animation. After success the banner disappears, after an error it explains what to do. It can't be dismissed. Titles come from websites and from the server, where anyone can create series: only insert them as text. The logo is loaded from the live server.
+`type` chooses the parser on the server, and both have to write chapter numbers in the same way, otherwise the reading progress finds no chapter. `findChapterNumber` turns `chapter-10-5` into `10.5` like the server. The server types `flame` and `mangagalaxy` have no detector.
 
 ### Reading progress
 
-`track-reading-progress.js` marks the chapter as read once, when one of these happens:
+A chapter is marked as read once it is scrolled by half (only pages longer than 4 screens), or after 12 scroll events, 12 clicks or 11 visits in the same tab. Scroll events count at most every 2 seconds.
 
-- A scroll event arrives while more than half of a page longer than 4 screens is scrolled. After each handled event all scroll events are ignored for 2 s.
-- The 12th handled scroll event, so after at least 22 s.
-- The 12th click.
-- The chapter is opened for the 11th time in the same tab.
+## UI
 
-Then it shows "Marked … as read", which disappears 2.5 s after the next scroll event (or click, once there were more than 10).
-
-## User interface
-
-Both clients render `Theme` and, inside `Cover`: `Header`, `LinkDetector`, `TabBar`, (popup: `BookmarkBanner`), `Router`, `Footer`.
-
-### Routes
-
-| Path | Key | View |
-| --- | --- | --- |
-| `/feed` and unknown paths | `URLS` | `MangaFeed` |
-| `/stories` | `BOOKMARKS` | `MangaList` |
-| `/settings` | `SETTINGS` | `MangaFeed`, no active tab. The settings don't open |
-| `/impressum` | `IMPRESSUM` | `MangaFeed`, no active tab |
-
-Settings and legal disclosure are overlays in `route.overlay` without a path. `?impressum` opens the legal disclosure. Browser back closes an overlay, because the event replaces `route`. The popup also changes its path: after a reload of `popup.html` in a tab the address `/feed` doesn't exist.
-
-`Router` splits `RouteView` (subscribes only to `route.key`) and `OverlayView` (subscribes only to `route.overlay || null`), so opening/closing overlays does not re-render the active view and tab navigation does not double-render.
-
-### What the user can do
-
-| Place | Actions |
-| --- | --- |
-| Header | Logo: feed. Gear: open or close the settings |
-| `LinkDetector` bar | Connect to the key from `?link=` or from the extension (polls `sessionStorage` briefly for late writes); close the bar. Only without a linked account |
-| `BookmarkBanner` (popup) | Follow the series of the active tab, retry after an error |
-| Tab bar | Feed, with the number of unlocked new chapters; Stories |
-| Feed, "New Chapters" | One row per series with its oldest new chapter. `+N` (the number of all its new chapters) opens the others. Link: open and mark as read. Eye: mark as read. "Hide all". Countdown (1 s timer): refresh now |
-| Feed, "Old Chapters" | Windowed list (`hooks/use-virtual-list.js`). Open a chapter. "Top ↑" after scrolling. Loads 100 more at the end |
-| Stories | Filter by title (in `MangaList`), sort by title or last update, windowed cards or rows. Cards: open the details, the series, the oldest new chapter or the latest two; mark as read. Rows: open details or series, **unfollow without a question** |
-| Details (`DetailView` in a `Dialog`) | Cover (resolved against `API_ADDRESS` in the extension), description, all chapters (windowed above 60 rows), open and mark as read (row stays visible), unfollow |
-| Settings | Dark mode (controlled switch), link number with lazy-loaded QR code, connect, generate (shows error on failure), remove linking, reset, delete, supported pages (retries if previously failed). Warns if `?link=` has another key than the linked account |
-| Footer | Legal disclosure |
-
-- Chapter links in cards don't mark a chapter as read; links on new chapters in feed/detail rows do. Clicking already-read chapters does not re-mark or animate them.
-- `ChapterRow`, `ChapterRowSimple`, `MangaCard` and `MangaRow` are memoized with stable callbacks; `MangaList` preserves per-source chapter array identities and keeps its scroll position when `DetailView` closes.
-- Windowed containers use measured row heights, rAF-throttled scroll handling and `overflow-anchor: none` to avoid scroll jumping.
-- The feed has no text for "nothing here". The refresh countdown is only shown if there are new chapters.
-- Gear, close buttons of overlays and the `LinkDetector` react to `mousedown`, not `click`.
-- Overlays slide out for 0.2 s (`OVERLAY_HIDE_TIMEOUT`) before they are removed.
-
-### Locked chapters
-
-`isLocked` compares `lockedUntil` with the clock. `useLock` shares a single 30 s timer across all mounted locked rows until no locks remain. `LockInfo` shows the lock and the remaining time and is only mounted when `lockedUntil > 0`. Opening a locked chapter doesn't mark it as read; the eye does.
-
-### Themes
-
-`constants/themes.js` has six base colors per theme. `utils/theme.js` returns precomputed CSS variables for light and dark themes. `Theme` writes them to `:root`. `settings.dark` chooses the theme; the setting of the operating system is ignored. Until the store is loaded, the light theme is used.
+- Selectors of `useSelector` must return stored objects, new ones would render the component with each change. Chapters keep their identity as long as the stored text is the same, so memoized rows aren't rendered again. Never modify them.
+- `Rows` adds the rows of long lists step by step, so the first ones are visible at once.
+- Settings and legal disclosure are overlays without an address. The popup changes its address too, so reloading `popup.html` in a tab fails.
+- The listener for messages in the popup must not return a promise or `true`, otherwise it answers messages for the background.
+- The background can be stopped at any time. Listeners have to be registered synchronously, and the alarm is only created if it is missing, because this would restart its countdown.
 
 ## Service worker of the web app
 
-- Every page load registers `/sw.js` with `{ updateViaCache: 'none' }`.
-- **Install precaching**: on `install`, the worker fetches and caches the app shell (`/`, `/index.css`, hashed `index.<hash>.js` and `qrcode.<hash>.js`, header icon, Montserrat fonts) using `cache: 'reload'` and checks `res.ok`, then calls `skipWaiting()`.
-- **Activate cleanup**: on `activate`, all caches other than the current `version_<build time>` are deleted (B19), and `clients.claim()` takes control.
-- **Fetch strategy (cache first)**:
-  - Ignored: `localhost`, `/api/*`, `/sw.js`, `/stats` and `/stats.*`, non-GET methods, non-http(s) protocols.
-  - Same-origin navigation requests (`mode === 'navigate'`) are served from cached `'/'` (falling back to network and storing `'/'` when `res.ok`), so offline start works even at addresses never loaded before (e.g. `/stories`).
-  - Other GET requests are answered from cache or fetched from network and cached only when `res.ok` (B6).
-- `static/web/index.css` declares `font-display: swap` on all Montserrat `@font-face` rules to eliminate FOIT.
-- After a deployment, the browser checks `/sw.js`, installs and precaches the new version in the background, deletes the old cache, and serves the new release on the next load at the latest.
+All files of the app are answered from a cache, which belongs to one release (`version_<build time>`). So a new release is downloaded during the first load after a deployment and visible with the next one. `/api`, `/stats*` and `localhost` are never cached.
 
-`static/web/site.webmanifest` makes the app installable.
+## Known oddities
 
-## Invariants
-
-A refactoring must keep these. See also [Accounts and sync](requirements.md#accounts-and-sync).
-
-1. Every read-modify-write of sources, chapters, read marks, link or sync state runs inside `change()` and on data that was read there. Lock order: `refresh`, `sync`, `db`. Never nest the same lock.
-2. A change and its operation are written in **one** `write`.
-3. `confirmSync` removes exactly the operations that were sent and applies the remaining ones on top of the server state. It ignores answers for another key.
-4. Operations can be repeated. Failed ones stay queued.
-5. A sync never writes the series or `syncState` to the synced storage.
-6. An empty account on first contact doesn't delete local series.
-7. The server may answer with the id of another source (merged duplicates). `importUrls` must accept chapters whose source id wasn't requested.
-8. A chapter is new if `created >= hide` and it isn't in `hidden`. `hide` becomes the highest `created` + 1, not the current time, and local actions never lower it. Connecting to an account replaces it.
-9. Chapter ids are built the same way on server and clients. If the rule changes, migrate `urls` and `hidden`.
-10. Locked chapters aren't counted, aren't tracked and aren't marked as read by opening them. They unlock without a request.
-11. Following only adds a series after the server confirmed it. A failed refresh afterwards doesn't undo it.
-12. Nobody but `createDB` writes the keys of the storage table. Other contexts learn about changes from `db.onChange`.
-13. The listener in the popup must not return a promise or `true`, otherwise it answers messages for the service worker.
-14. The message handler returns `true` to keep the channel open.
-15. The service worker of the extension can stop at any time: listeners are registered synchronously at the start, the alarm is only created if it is missing.
-16. Selectors don't depend on changing props, and list items are keyed by source id.
-17. The stored formats (`urls` and `localSettings` as JSON strings) are read by released versions of the same profile.
-18. `urls` is never written without a new `urlsVersion`.
-19. Chapters are only dropped by a refresh if no page shows them.
-20. The account key is only given to the exact origin of the web app.
-21. Content scripts ignore events created by scripts of the page (`isTrusted`).
-22. The spacers of virtualised lists (`ListSpacer`) are always rendered, also without height.
-23. "Hide all" stores `hide` before it empties `hidden`, because the browser can reject the first write.
-
-## Notes for tests
-
-Hints from reading the code, not tried with a real browser.
-
-- The address of the live server is compiled into `popup.js` and `sw.js`. Replace it in a test build or redirect it. The banner loads its logo from there too.
-- The service worker of the web app ignores `localhost`. Use `http://127.0.0.1:<port>` to test the cache.
-- If `popup.html` is opened as a tab, it is the active tab itself, so the `BookmarkBanner` never appears. Send it a message like `test-bookmark.js` does.
-- Don't reload that tab: its path is `/feed` after loading, which isn't a file of the extension. Open `popup.html` again instead.
-- The content script looks at a page up to 1 s after it was loaded and again 1.5 s later.
-- Within 60 s after a refresh a new popup or tab doesn't load the chapters. Remove `lastRefresh` from the storage if a test needs it.
-- Detectors use the host of the page. Serve fixtures for the real host names through request interception.
-
-## Bugs and oddities found
-
-**Verified** means checked in the code; **run** means the code was also executed (jsdom, in-memory storage, webpack), not in a real browser. **Suspected** depends on something not checked.
-
-### Bugs
-
-None known. B1 to B24 of the first investigation are fixed. Tests keep these numbers in their titles.
-
-### Oddities
-
-| # | Where | What | State |
-| --- | --- | --- | --- |
-| O1 | `src/common/db.js` | "Hide all" also marks locked chapters as read, so they don't show up when they unlock | Run |
-| O3 | `src/extension/content-script.js` | Pages that navigate without a reload are detected only once | Verified |
-| O4 | `src/common/sync.js:54` | An operation the server rejects as `invalid` stays queued and blocks all later ones | Run; no way to create one is known |
-| O5 | `src/extension/page-scripts/track-reading-progress.js` | If marking as read fails, it isn't tried again on this page | Verified |
-| O6 | `src/extension/page-scripts/track-reading-progress.js:45-56` | Jumping to the end within 2 s after the first scroll event isn't noticed | Verified |
-| O7 | `src/extension/page-scripts/extract-source.js:42-43` | The older Asura hosts of `ASURA_HOSTS` aren't detected | Run |
-| O8 | `src/common/utils.js:58` | An Asura slug without a suffix loses a last word of 8 letters: `solo-leveling` becomes `solo-` | Run |
-| O9 | `server/src/parser/parse-madara.ts:171,190` | Chooses the **least** frequent id and title | Read |
-| O12 | `src/web/components/molecules/RefreshTimer.jsx:37` | Says "Refreshed" when a refresh starts, also if it fails | Verified |
-| O13 | `src/web/components/molecules/DetailView.jsx:106` | Errors while loading all chapters are ignored | Run |
-| O14 | `src/web/components/molecules/LinkDetector.jsx:35` | If connecting fails, the bar disappears without a message | Verified |
-| O15 | `src/web/components/molecules/LinkingSection.jsx:39-57` | Typing into the second field fills the first one if it is empty. Incomplete numbers are padded with spaces and can pass the length check | Verified |
-| O17 | `src/web/components/molecules/Router.jsx:14` | `useOverlayDelay` waits 0.2 ms, `Router` uses the same constant as seconds | Verified |
-| O19 | `src/web/components/views/Impressum.jsx:10` | `instantVisible` is never true, the query is already removed from the address | Verified |
-| O20 | `src/web/components/views/MangaList.jsx:104`, `MangaCard.jsx:107` | New chapters are listed before old ones, so "Latest Updates" and "Last Update" ignore newer chapters that were already read | Verified |
-| O21 | `src/web/components/molecules/ChapterRow.jsx:78` | Opening a chapter with the middle mouse button doesn't mark it as read | Verified |
-| O22 | `src/web/components/molecules/ChapterRow.jsx:67` | In the popup the new tab can close the popup before the read mark is stored | Suspected |
-| O23 | `src/web/store/atom.js` | `setTheme` reads, changes and writes without a lock | Verified |
-| O24 | `.circleci/config.yml` | Releases are published without running the tests | Verified |
-| O25 | `src/web/sw/sw.js` | A page which is loaded in the moment (about 0.1 s) in which a new release replaces the service worker can stay blank until it is opened in a new tab. Chromium never answers this request. Version 2.2.0 has it too | Run, in a browser without Playwright |
-
-Unused code: `Intro` in `src/extension/popup.js`, `views/Intro.jsx` (empty), `CardImage.jsx`, `CardList.jsx`, `CardTextShort`, `fadeAnimation`, `useActions`, the message `REQUEST_LINK`. No client file or webpack config uses the packages `assert`, `core-js`, `html-webpack-plugin`, `mini-css-extract-plugin`, `nanoid`, `platform`, `save-as`, `space-router` and `url`.
-
-## File map
-
-| Files | Purpose |
-| --- | --- |
-| `src/common/api.js` | HTTP requests with timeout. `Urls` and `Source` throw on errors, the others return `{ valid, reason }` |
-| `src/common/db.js`, `lock.js`, `operations.js`, `sync.js` | Storage, locks, operations, sync |
-| `src/common/chapters.js`, `__tests__/chapters.test.js` | Sorting and normalizing the stored lists, keeping the identity of unchanged objects |
-| `src/common/schedule.js` | Repeated refresh with the times for the countdown |
-| `src/common/settings.js` | Reads the key from `?link=` |
-| `src/common/utils.js`, `__tests__/utils.test.js` | Parsing, Asura normalization, ids, `isLocked`, helpers for the detectors |
-| `src/extension/popup.js`, `popup/bookmark-banner.jsx`, `storage.js`, `constants.js` | Popup, its banner, storage adapter, server address |
-| `src/extension/content-script.js`, `test-bookmark.js`, `page-scripts/*` | [Content scripts](#content-scripts) |
-| `src/extension/service-worker/*` | Alarm, badge and messages |
-| `src/web/index.js`, `storage.js`, `sw/sw.js` | Web app, storage adapter, service worker |
-| `src/web/store/atom.js`, `utils/atom.js` | [Store](#store) |
-| `src/web/utils/api-helper.js` | `fetchOnce`: keeps the first result of a function |
-| `src/web/utils/events.js`, `query-params.js`, `time.js`, `theme.js` | Event wrappers, query, date formats, CSS variables |
-| `src/web/hooks/use-lock.js` | Renders again until a lock ends |
-| `src/web/hooks/use-persisted-state.js`, `use-safe-state.js` | State in `localStorage`; state that ignores updates after unmounting |
-| `src/web/constants/*` | Routes, themes |
-| `src/web/components/atoms/*` | Styled elements. With logic: `ActionLink` (stops the event, `disabled`), `Link` (stops the event from bubbling, `newTab`), `ToggleSwitch`, `Cover`, `CssVariables` |
-| `src/web/components/molecules/Router.jsx`, `Overlay.jsx`, `Dialog.jsx` | View and overlay, sliding panel, modal window |
-| `src/web/components/molecules/Header.jsx`, `TabBar.jsx`, `Footer.jsx`, `LinkDetector.jsx`, `RefreshTimer.jsx` | Frame of the app |
-| `src/web/components/molecules/ChapterRow.jsx`, `ChapterRowSimple.jsx`, `LockInfo.jsx` | Chapters |
-| `src/web/components/molecules/MangaCard.jsx`, `MangaRow.jsx`, `DetailView.jsx` | Series |
-| `src/web/components/molecules/LinkingSection.jsx`, `SupportedHosts.jsx`, `InputField.jsx` | Parts of the settings, form fields |
-| `src/web/components/views/*` | `MangaFeed`, `MangaList`, `Settings`, `Impressum`, `Intro` (empty) |
-| `static/extension`, `static/extension_chrome`, `static/extension_firefox` | HTML, CSS, fonts, icons, privacy text, manifests |
-| `static/web` | HTML, CSS, fonts, icons, web manifest |
+- "Hide all" also marks locked chapters as read, they don't show up when they are free.
+- Chapters of a series that was unfollowed in another browser stay in the feed until the next refresh, if the change arrives with a sync that sends an own change.
+- "Latest Updates" and "Last Update" of the stories prefer new chapters, even if a chapter that was already read is newer.
+- Opening a chapter with the middle mouse button doesn't mark it as read, neither do links in cards.
+- Pages that change without a reload are only checked once. Reading a chapter within 2 seconds after the first scroll event isn't noticed.
+- An Asura slug without suffix loses its last word if this has 8 letters (`solo-leveling` becomes `solo-`).
+- If marking as read fails on a manga page, or connecting in the bar of the web app, there is no message.
+- "Refreshed" is shown when a refresh starts, also if it fails.
+- An operation that the server rejects as invalid would block all later ones. No way to create one is known.
+- Chromium: a page that is loaded in the moment in which a new release replaces the service worker can stay blank until it is opened in another tab.

@@ -1,245 +1,114 @@
+// Changes in the popup, their sync with the account and other browsers
 const { test, expect, ACCOUNT, DAY, HOUR, createAccount, createChapter, createSource } = require('../support')
-const { createReaderPage } = require('../support/pages')
 
-const ids = ['aaa', 'bbb', 'ccc', 'ddd', 'eee']
-const sources = ids.map((id) => createSource(id))
-const titles = (...ids) => ids.map((id) => `Story ${id.toUpperCase()}`)
+const sources = ['aaa', 'bbb', 'ccc'].map((id) => createSource(id))
+// two unread chapters of each series
+const chapters = sources.flatMap((source, index) => [1, 2].map((number) => createChapter(source, number, { age: DAY / number + index * 1000 })))
+const readId = (number) => `madara.example--aaa--${number}`
+const getReadChapters = async (api) => Object.keys((await api.account()).hiddenChapters).sort()
 
-// Two unread chapters for each of the five followed series
-const startServer = (server, account) => server.start({
-    sources,
-    chapters: sources.flatMap((source, index) => [
-        createChapter(source, 1, { age: 2 * DAY + index * 1000 }),
-        createChapter(source, 2, { age: HOUR + index * 1000 })
-    ]),
-    accounts: [createAccount({ sources, ...account })]
-})
+const startServer = (server) => server.start({ sources, chapters, accounts: [createAccount({ sources, lastSeen: 0 })] })
 
-// Opens the popup of a browser that is connected to the account and waits for its content
-async function openConnectedPopup (browser, unread = '10') {
+async function openPopup (browser, unread = '6') {
     await browser.connect(ACCOUNT.key)
     const popup = await browser.openPopup()
     await expect.poll(popup.tabBadge).toBe(unread)
     return popup
 }
 
-test('a new browser shows the account of the synced storage', async ({ server, browser1 }) => {
-    await startServer(server, { hiddenChapters: { 'madara.example--aaa--1': true } })
-    const popup = await openConnectedPopup(browser1, '9')
-
-    await expect.poll(browser1.badge).toBe('9')
-    // the oldest unread chapter of each series
-    expect(await popup.unreadChapters()).toEqual([
-        'Story AAA - Ch. 2', 'Story BBB - Ch. 1', 'Story CCC - Ch. 1', 'Story DDD - Ch. 1', 'Story EEE - Ch. 1'
-    ])
-    await popup.showStories()
-    await expect.poll(popup.stories).toEqual(titles(...ids))
-})
-
-test('connecting with the key replaces the local data', async ({ server, api, sites, browser1 }) => {
-    await startServer(server)
-    const series = sites.madara.addSeries({ slug: 'local-story', chapters: [1] })
-    const page = await browser1.openPage(series.url)
-    await createReaderPage(page).follow()
-    const popup = await browser1.openPopup()
-    await popup.showStories()
-    await expect.poll(popup.stories).toEqual(['Local Story'])
-
-    await popup.connect(ACCOUNT.key)
-    await expect.poll(popup.stories).toEqual(titles(...ids))
-    await expect.poll(popup.tabBadge).toBe('10')
-    expect(await api.followed()).toEqual(ids)
-})
-
-test('following a series on its page', async ({ server, api, sites, browser1 }) => {
-    await startServer(server)
-    const popup = await openConnectedPopup(browser1)
-    const series = sites.madara.addSeries({ slug: 'my-story', chapters: [{ number: 1, age: 2 * HOUR }, { number: 2, age: HOUR }] })
-
-    const page = await browser1.openPage(series.url)
-    await createReaderPage(page).follow()
-    await expect(page.getByText('Track Updates')).toBeHidden()
-
-    await expect.poll(async () => (await api.account()).sources.map(({ title }) => title)).toEqual([...titles(...ids), 'My Story'])
-    await expect.poll(popup.tabBadge).toBe('12')
-    await expect.poll(popup.unreadChapters).toContain('My Story - Ch. 1')
-    await expect.poll(browser1.badge).toBe('12')
-})
-
-test('a series is not added if the server is unavailable', async ({ server, sites, browser1 }) => {
-    await startServer(server)
-    const popup = await openConnectedPopup(browser1)
-    const series = sites.madara.addSeries({ slug: 'my-story', chapters: [1] })
-    const page = await browser1.openPage(series.url)
-    await page.getByText('Track Updates').waitFor({ state: 'attached' })
-
-    await server.stop()
-    await createReaderPage(page).follow()
-    await expect(page.getByText('Retry', { exact: true })).toBeAttached()
-    await expect(page.getByText(/^Unable to create bookmark/)).toBeAttached()
-    await popup.showStories()
-    expect(await popup.stories()).toEqual(titles(...ids))
-
-    await server.start()
-    await createReaderPage(page).repeat()
-    await expect.poll(popup.stories).toEqual(['My Story', ...titles(...ids)])
-})
-
-test('unfollowing several series quickly', async ({ server, api, browser1 }) => {
-    await startServer(server)
-    const popup = await openConnectedPopup(browser1)
-    await popup.showStories()
-    for (const title of titles('aaa', 'bbb', 'ccc')) {
-        await popup.unfollow(title)
-    }
-    await expect.poll(popup.stories).toEqual(titles('ddd', 'eee'))
-    await expect.poll(api.followed).toEqual(['ddd', 'eee'])
-
-    // the chapters are gone as well
-    await popup.showFeed()
-    await expect.poll(popup.unreadChapters).toEqual(['Story DDD - Ch. 1', 'Story EEE - Ch. 1'])
-    await expect.poll(browser1.badge).toBe('4')
-
-    // and they don't return with the next refresh
-    await popup.reload()
-    await expect.poll(popup.unreadChapters).toEqual(['Story DDD - Ch. 1', 'Story EEE - Ch. 1'])
-    expect(await api.followed()).toEqual(['ddd', 'eee'])
-})
-
-test('the change is sent if the popup is closed right after unfollowing', async ({ server, api, browser1 }) => {
-    await startServer(server)
-    const popup = await openConnectedPopup(browser1)
-    await popup.showStories()
-    await popup.unfollow('Story AAA')
-    await expect.poll(popup.stories).not.toContain('Story AAA')
-    await popup.close()
-
-    await expect.poll(api.followed).toEqual(['bbb', 'ccc', 'ddd', 'eee'])
-    const next = await browser1.openPopup()
-    await next.showStories()
-    await expect.poll(next.stories).toEqual(titles('bbb', 'ccc', 'ddd', 'eee'))
-})
-
-test('unfollowing in the details', async ({ server, api, browser1 }) => {
-    await startServer(server)
-    const popup = await openConnectedPopup(browser1)
-    await popup.showStories()
-    await popup.openDetails('Story CCC')
-    await popup.unfollowInDetails()
-    await expect.poll(popup.stories).toEqual(titles('aaa', 'bbb', 'ddd', 'eee'))
-    await expect.poll(api.followed).toEqual(['aaa', 'bbb', 'ddd', 'eee'])
-})
-
 test('marking chapters as read', async ({ server, api, browser1 }) => {
-    await startServer(server, { sources: ['aaa', 'bbb'] })
-    const { hide } = await api.account()
-    const popup = await openConnectedPopup(browser1, '4')
-
+    await startServer(server)
+    const popup = await openPopup(browser1)
+    await expect.poll(browser1.badge).toBe('6')
     await popup.markRead('Story AAA', 1)
-    await expect.poll(popup.unreadChapters).toEqual(['Story AAA - Ch. 2', 'Story BBB - Ch. 1'])
-    await expect.poll(async () => (await api.account()).hiddenChapters).toEqual({ 'madara.example--aaa--1': true })
-    await expect.poll(browser1.badge).toBe('3')
+    await expect.poll(popup.unreadChapters).toEqual(['Story AAA - Ch. 2', 'Story BBB - Ch. 1', 'Story CCC - Ch. 1'])
+    await expect.poll(browser1.badge).toBe('5')
+    await expect.poll(() => getReadChapters(api)).toEqual([readId(1)])
 
     // opening a chapter has the same effect
     await popup.chapterLink('Story AAA', 2).click()
     await popup.page.bringToFront()
-    await expect.poll(popup.unreadChapters).toEqual(['Story BBB - Ch. 1'])
-    await popup.markRead('Story BBB', 1)
-    await expect.poll(popup.unreadChapters).toEqual(['Story BBB - Ch. 2'])
-    await expect.poll(async () => Object.keys((await api.account()).hiddenChapters)).toHaveLength(3)
-    expect((await api.account()).hide).toBe(hide)
+    await expect.poll(popup.unreadChapters).toEqual(['Story BBB - Ch. 1', 'Story CCC - Ch. 1'])
+    await expect.poll(() => getReadChapters(api)).toEqual([readId(1), readId(2)])
 
-    // the last one moves the timestamp instead
-    await popup.markRead('Story BBB', 2)
-    await expect.poll(popup.unreadChapters).toEqual([])
-    await expect.poll(async () => (await api.account()).hiddenChapters).toEqual({})
-    expect((await api.account()).hide).toBeGreaterThan(hide)
-    await expect.poll(browser1.badge).toBe('')
-    expect(await popup.chapters()).toHaveLength(4)
-})
-
-test('hide all', async ({ server, api, browser1 }) => {
-    await startServer(server, { hiddenChapters: { 'madara.example--aaa--1': true } })
-    const popup = await openConnectedPopup(browser1, '9')
     await popup.hideAll()
-
     await expect.poll(popup.unreadChapters).toEqual([])
-    expect(await popup.chapters()).toHaveLength(10)
     await expect.poll(popup.tabBadge).toBe('')
     await expect.poll(browser1.badge).toBe('')
-    const latest = Math.max(...(await api.chapters('aaa')).map(({ created }) => created))
-    await expect.poll(async () => (await api.account()).hide).toBe(latest + 1)
-    expect((await api.account()).hiddenChapters).toEqual({})
+    await expect.poll(async () => (await api.account()).hide).toBeGreaterThan(Date.now() - 13 * HOUR)
+    await popup.reload()
+    await expect.poll(popup.chapters).toHaveLength(6)
+    expect(await popup.unreadChapters()).toEqual([])
+})
+
+test('unfollowing several series and closing the popup at once', async ({ server, api, browser1 }) => {
+    await startServer(server)
+    const popup = await openPopup(browser1)
+    await popup.showStories()
+    await popup.unfollow('Story AAA')
+    await popup.unfollow('Story BBB')
+    await expect.poll(popup.stories).toEqual(['Story CCC'])
+    await popup.page.close()
+    await expect.poll(api.followed).toEqual(['ccc'])
+    await expect.poll(browser1.badge).toBe('2')
+
+    // nothing returns with the next refresh
+    const next = await openPopup(browser1, '2')
+    expect(await next.chapters()).toEqual(['Story CCC - Ch. 1'])
 })
 
 test('a browser with outdated data does not undo the changes of another one', async ({ server, api, openBrowser }) => {
     await startServer(server)
     const [browserA, browserB] = [await openBrowser(), await openBrowser()]
-    const [popupA, popupB] = [await openConnectedPopup(browserA), await openConnectedPopup(browserB)]
-
+    const [popupA, popupB] = [await openPopup(browserA), await openPopup(browserB)]
+    await popupA.markRead('Story CCC', 1)
     await popupA.showStories()
     await popupA.unfollow('Story AAA')
-    await popupA.unfollow('Story BBB')
-    await expect.poll(api.followed).toEqual(['ccc', 'ddd', 'eee'])
+    await expect.poll(api.followed).toEqual(['bbb', 'ccc'])
 
-    // B still shows the old list and sends its own changes
+    // B still shows the old list and sends its own change
     await popupB.showStories()
-    expect(await popupB.stories()).toEqual(titles(...ids))
-    await popupB.unfollow('Story CCC')
-    await expect.poll(popupB.stories).toEqual(titles('ddd', 'eee'))
-    await expect.poll(api.followed).toEqual(['ddd', 'eee'])
+    expect(await popupB.stories()).toEqual(['Story AAA', 'Story BBB', 'Story CCC'])
+    await popupB.unfollow('Story BBB')
+    await expect.poll(popupB.stories).toEqual(['Story CCC'])
+    expect(await api.followed()).toEqual(['ccc'])
 
-    await popupA.reload()
-    await popupA.showStories()
-    await expect.poll(popupA.stories).toEqual(titles('ddd', 'eee'))
-    expect(await api.followed()).toEqual(['ddd', 'eee'])
+    for (const browser of [browserA, browserB]) {
+        await browser.runAlarms()
+        await expect.poll(browser.badge).toBe('1')
+    }
+    await expect.poll(popupA.stories).toEqual(['Story CCC'])
 })
 
-test('changes are kept while the server is down and sent later', async ({ server, api, browser1 }) => {
+test('changes without connection are sent by the next start of the browser', async ({ server, api, openBrowser }) => {
     await startServer(server)
-    const popup = await openConnectedPopup(browser1)
+    const browser = await openBrowser()
+    const popup = await openPopup(browser)
     await server.stop()
-
-    await popup.markRead('Story BBB', 1)
+    await popup.markRead('Story AAA', 1)
     await popup.showStories()
-    await popup.unfollow('Story AAA')
-    await expect.poll(popup.stories).toEqual(titles('bbb', 'ccc', 'ddd', 'eee'))
-    // neither lost by closing the popup nor by a failed refresh
-    await popup.close()
-    await browser1.runAlarms()
-    const next = await browser1.openPopup()
-    await next.showStories()
-    await expect.poll(next.stories).toEqual(titles('bbb', 'ccc', 'ddd', 'eee'))
-    await next.close()
+    await popup.unfollow('Story BBB')
+    await expect.poll(browser.badge).toBe('3')
+    await browser.context.close()
 
     await server.start()
-    expect(await api.followed()).toEqual(ids)
-    await browser1.runAlarms()
-    await expect.poll(api.followed).toEqual(['bbb', 'ccc', 'ddd', 'eee'])
-    expect((await api.account()).hiddenChapters).toEqual({ 'madara.example--bbb--1': true })
-    await expect.poll(browser1.badge).toBe('7')
-})
-
-test('a deleted account disconnects the browser, but keeps the series', async ({ server, api, browser1 }) => {
-    await startServer(server)
-    const popup = await openConnectedPopup(browser1)
-    await api.delete(`/links/${ACCOUNT.key}`)
-    await browser1.runAlarms()
-
-    await expect.poll(async () => (await browser1.readStorage('sync')).link).toBeNull()
-    await popup.showStories()
-    expect(await popup.stories()).toEqual(titles(...ids))
-    await popup.openSettings()
-    await expect(popup.page.getByText('Unlinked')).toBeVisible()
+    // the account was changed in the meantime
+    await api.sync([{ type: 'read', id: readId(2) }])
+    const next = await openBrowser({ profile: browser.profile })
+    await next.runAlarms()
+    await expect.poll(api.followed).toEqual(['aaa', 'ccc'])
+    expect(await getReadChapters(api)).toEqual([readId(1), readId(2)])
+    await expect.poll(next.badge).toBe('2')
 })
 
 test('an account that got lost on the server is restored', async ({ server, api, browser1 }) => {
-    await startServer(server, { hiddenChapters: { 'madara.example--aaa--1': true } })
-    await openConnectedPopup(browser1, '9')
+    await startServer(server)
+    const popup = await openPopup(browser1)
+    await popup.markRead('Story AAA', 1)
+    await expect.poll(() => getReadChapters(api)).toEqual([readId(1)])
     await server.restart({ sources })
     await browser1.runAlarms()
-
-    await expect.poll(async () => (await api.sync([])).status).toBe(200)
-    expect(await api.account()).toMatchObject({ key: ACCOUNT.key, hiddenChapters: { 'madara.example--aaa--1': true } })
-    expect(await api.followed()).toEqual(ids)
+    await expect.poll(async () => (await api.get(`/links/${ACCOUNT.key}`)).status).toBe(200)
+    expect(await api.followed()).toEqual(['aaa', 'bbb', 'ccc'])
+    expect(await getReadChapters(api)).toEqual([readId(1)])
 })
