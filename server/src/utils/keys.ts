@@ -22,5 +22,4 @@ export function fromAccountKey (key: string): Pick<Link, 'id' | 'pw'> {
 }
 
 // Replaces the keys in an address for the log. Only the id remains, which isn't enough to open the account.
-export const maskKeys = (url: string) => url.replace(/(\/links\/|[?&]link=)([^/?&]+)/gi, (_match, prefix, key) =>
-    `${prefix}${isAccountKey(key) ? `<account ${fromAccountKey(key).id}>` : '<invalid key>'}`)
+export const maskKeys = (url: string) => url.replace(/\d{15}/g, (key) => `<account ${fromAccountKey(key).id}>`)
