@@ -37,7 +37,7 @@ export function getHost (url) {
     return host
 }
 
-export function getStartOfDay () {
+function getStartOfDay () {
     return new Date().setHours(0, 0, 0, 0)
 }
 
