@@ -2,57 +2,26 @@
 const http = require('http')
 const { ACCOUNT } = require('./data')
 
-// not fetch(), on Windows Node 24 might crash if the process ends shortly after using it
-const send = (url, { body, ...options }) => new Promise((resolve, reject) => {
-    const request = http.request(url, { agent: false, ...options }, async (response) => {
-        try {
-            const buffer = Buffer.concat(await response.toArray())
-            resolve({ status: response.statusCode, headers: response.headers, buffer, text: buffer.toString() })
-        }
-        catch (error) {
-            reject(error)
-        }
-    })
-    request.on('error', reject)
-    request.end(body)
-})
-
 function createApi ({ server, clientIp }) {
-    const parseBody = (text) => {
-        try {
-            return JSON.parse(text)
-        }
-        catch (e) {
-            return text
-        }
-    }
-
-    async function request (method, path, body, headers) {
-        const { status, text } = await send(`${server.url}/api${path}`, {
+    // not fetch(), on Windows Node 24 might crash if the process ends shortly after using it
+    const request = (method, path, body, headers) => new Promise((resolve, reject) => {
+        http.request(`${server.url}/api${path}`, {
             method,
-            body: body === undefined ? undefined : JSON.stringify(body),
+            agent: false,
             headers: { 'Content-Type': 'application/json', msuid: 'e2e', proxy_ip: clientIp, ...headers }
-        })
-        const data = parseBody(text)
-        return { status, body: data, payload: data?.payload }
-    }
-
-    async function raw (method, fullPath, { body, headers = {} } = {}) {
-        const { status, headers: responseHeaders, buffer, text } = await send(`${server.url}${fullPath}`, {
-            method,
-            body,
-            headers: { proxy_ip: clientIp, ...headers }
-        })
-        return { status, headers: responseHeaders, buffer, text, body: parseBody(text) }
-    }
+        }, async (response) => {
+            const text = Buffer.concat(await response.toArray()).toString()
+            const isJson = response.headers['content-type']?.includes('json')
+            const data = isJson ? JSON.parse(text) : text
+            resolve({ status: response.statusCode, body: data, payload: data.payload })
+        }).on('error', reject).end(body && JSON.stringify(body))
+    })
 
     const api = {
         get: (path, headers) => request('GET', path, undefined, headers),
         post: (path, body, headers) => request('POST', path, body, headers),
         put: (path, body, headers) => request('PUT', path, body, headers),
         delete: (path, headers) => request('DELETE', path, undefined, headers),
-        raw,
-        request,
         adminHeaders: () => ({ authentication: server.adminPassword() }),
 
         // The stored account including its sources
