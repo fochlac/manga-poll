@@ -10,7 +10,7 @@ const deleteError = document.getElementById('delete-error')
 deleteButton.addEventListener('click', async (e) => {
     if (deleteSource.value) {
         deleteButton.disabled = true
-        deleteError.innerHTML = ''
+        deleteError.innerText = ''
         fetch(`/api/sources/${deleteSource.value}`, { method: 'delete', headers: { authentication: await getPassword() } })
             .then((res) => {
                 deleteButton.disabled = false
@@ -19,12 +19,12 @@ deleteButton.addEventListener('click', async (e) => {
                     renderStats()
                 }
                 else {
-                    deleteError.innerHTML = 'Error deleting source!'
+                    deleteError.innerText = 'Error deleting source!'
                     resetPassword()
                 }
             })
             .catch(() => {
-                deleteError.innerHTML = 'Error deleting source!'
+                deleteError.innerText = 'Error deleting source!'
                 resetPassword()
             })
     }
@@ -42,7 +42,7 @@ export function checkClickForDeleteClick (e) {
         if (td.dataset.source && td.dataset.title) {
             deleteDialog.style.display = 'flex'
             deleteSource.value = td.dataset.source
-            deleteTitle.innerHTML = td.dataset.title
+            deleteTitle.innerText = td.dataset.title
         }
         return true
     }

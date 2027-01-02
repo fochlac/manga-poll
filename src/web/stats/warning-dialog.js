@@ -1,144 +1,108 @@
 import { getPassword, resetPassword } from './auth'
-import { date, time } from './utils'
+import { getHostStats } from './render-stats'
+import { date, elementToHtml, html, time } from './utils'
+
+const DAY = 24 * 60 * 60 * 1000
+const FETCH_INTERVAL = 10 * 60 * 1000
 
 const dialog = document.getElementById('warnings-dialog')
 const warningList = document.getElementById('warnings')
+const diagram = document.getElementById('warningsDiagramm')
 const dialogBody = document.querySelector('.warnings')
-const stopIcon = document.querySelector('.stop')
+const stopIcon = elementToHtml(document.querySelector('.stop'))
+
+// the keys are hours or days in UTC
+const parseTime = (key) => new Date(`${key}Z`).getTime()
+
+let blacklist = {}
+let currentHost
 
 dialog.addEventListener('click', (e) => {
     if (!dialogBody.contains(e.target) || e.target.closest('.closebutton')) {
         dialog.style.display = 'none'
     }
-    if (e.target.classList.contains('stop')) {
-        BlackList.add(e.target.closest('.message').dataset.message)
+    // the icon contains other elements
+    if (e.target.closest('.stop')) {
+        addToBlacklist(e.target.closest('.message').dataset.message)
     }
 })
 
-function cachedBlacklist () {
-    let result
+async function fetchBlacklist (options) {
+    const { valid, payload } = await fetch('/api/stats/warnings/blacklist', options).then((r) => r.json())
+    if (!valid) {
+        throw new Error('Unable to access the hidden warnings.')
+    }
+    blacklist = payload
+}
 
-    setInterval(() => {
-        result
-    }, 10 * 1000 * 60)
-
-    return {
-        add: async (message) => {
-            result[message] = true
-            renderDialog()
-            try {
-                result = await fetch('/api/stats/warnings/blacklist', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', authentication: await getPassword() },
-                    body: JSON.stringify({ message })
-                })
-                    .then((r) => r.json())
-                    .then((r) => r?.valid && r.payload || resetPassword())
-
-                renderDialog()
-            }
-            catch (e) {
-                console.error(e)
-                resetPassword()
-            }
-        },
-        get: async () => {
-            if (!result) {
-                try {
-                    result = await fetch('/api/stats/warnings/blacklist')
-                        .then((r) => r.json())
-                        .then((r) => r?.valid && r.payload)
-                }
-                catch (e) {
-                    console.error(e)
-                }
-            }
-            return result || {}
-        },
-        resetCache: () => {
-            result = undefined
-        }
+async function addToBlacklist (message) {
+    try {
+        await fetchBlacklist({
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', authentication: await getPassword() },
+            body: JSON.stringify({ message })
+        })
+        renderDialog()
+    }
+    catch (e) {
+        console.error(e)
+        resetPassword()
     }
 }
 
-const BlackList = cachedBlacklist()
-let currentWarnings
-let currentSources
-async function renderDialog () {
-    const warnings = currentWarnings
-    const blacklist = await BlackList.get()
-
+function renderMessages (warnings) {
     let lastDay
-    const html = Object.keys(warnings)
-        .reduce((list, key) => {
-            warnings[key].warnings.forEach((warning) => {
-                list.push({
-                    date: new Date(`${key}Z`).getTime(),
-                    message: warning
-                })
-            })
-            return list
-        }, [])
+    return Object.keys(warnings)
+        .flatMap((key) => warnings[key].warnings.map((message) => ({ date: parseTime(key), message })))
         .sort((a, b) => b.date - a.date)
-        .reduce((html, warning) => {
+        .map((warning) => {
             const day = date(warning.date)
-            if (lastDay !== day) {
-                lastDay = day
-                html += `<h5 class="row date">${day}</h5>`
-            }
-            const isUrlWarning = warning.message.includes('Invalid url found for') && !blacklist[warning.message]
-            html += `
-                    <div class="row">
+            const isNewDay = lastDay !== day
+            lastDay = day
+            const canBeHidden = warning.message.includes('Invalid url found for') && !blacklist[warning.message]
+            return html`
+                ${isNewDay ? html`<h5 class="row date">${day}</h5>` : ''}
+                <div class="row">
                     <div class="date">${day}, ${time(warning.date)}</div>
-                    <div class="message" data-message='${warning.message}'>
+                    <div class="message" data-message="${warning.message}">
                         ${warning.message}
-                        ${isUrlWarning ? stopIcon.outerHTML : ''}
+                        ${canBeHidden ? stopIcon : ''}
                     </div>
-                    </div>
-                `
-            return html
-        }, '')
-
-    const sourceCount = currentSources
-    document.querySelector('#warningsDiagramm').innerHTML = ''
-    const dayMap = Object.keys(warnings).reduce((dayMap, dateKey) => {
-        const key = date(dateKey)
-        if (!dayMap[key]) {
-            dayMap[key] = 0
-        }
-        dayMap[key] += warnings[dateKey].count
-        return dayMap
-    }, {})
-
-    const today = date(Date.now())
-    new Array(7)
-        .fill(0)
-        .map((_v, index) => date(Date.now() - 3600000 * 24 * (6 - index)))
-        .forEach((day) => {
-            let fetchIntervallsPerDay = (24 * 60) / 5
-            if (day === today) {
-                fetchIntervallsPerDay = (new Date().getHours() * 60) / 5
-            }
-            const height = Math.round(((dayMap[day] || 0) / sourceCount / fetchIntervallsPerDay) * 100)
-            const title = `${height}% error rate (${dayMap[day] || 0})`
-            document.querySelector('#warningsDiagramm').innerHTML += `
-                    <div class="bar" data-date="${day}" data-title="${title}" >
-                        <div class="percentage" style="height: ${Math.min(height, 100)}%" />
-                    </div>
-                `
+                </div>`
         })
+}
 
-    warningList.innerHTML = html
+function renderDays (warnings, sourceCount) {
+    const now = Date.now()
+    const counts = {}
+    Object.keys(warnings).forEach((key) => {
+        const day = date(parseTime(key))
+        counts[day] = (counts[day] || 0) + warnings[key].count
+    })
+
+    return [6, 5, 4, 3, 2, 1, 0].map((age) => {
+        const day = date(now - age * DAY)
+        const fetches = Math.max(Math.floor((age ? DAY : now % DAY) / FETCH_INTERVAL), 1)
+        const height = Math.round((counts[day] || 0) / sourceCount / fetches * 100)
+        return html`
+            <div class="bar" data-date="${day}" data-title="${height}% error rate (${counts[day] || 0})">
+                <div class="percentage" style="height: ${Math.min(height, 100)}%"></div>
+            </div>`
+    })
+}
+
+function renderDialog () {
+    const { warnings, sources } = getHostStats(currentHost)
+    diagram.innerHTML = html`${renderDays(warnings, Object.keys(sources).length)}`
+    warningList.innerHTML = html`${renderMessages(warnings)}`
     dialog.style.display = 'flex'
 }
 
 export function checkForWarningClick (event) {
-    const closestHost = event.target.closest('.host')
-    const closestWarning = event.target.closest('.title .warning')
-
-    if (closestWarning && closestWarning.contains(event.target)) {
-        currentWarnings = JSON.parse(closestHost.dataset.warnings)
-        currentSources = Number(closestHost.dataset.sources)
-        renderDialog()
+    if (!event.target.closest('.title .warning')) {
+        return false
     }
+    currentHost = event.target.closest('.host').dataset.id
+    fetchBlacklist().catch(console.error).then(renderDialog)
+    return true
 }
